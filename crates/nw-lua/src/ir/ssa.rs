@@ -152,32 +152,16 @@ fn rename_block(
     state: &mut RenameState,
 ) {
     let mut defs = Vec::new();
-    let node_count = blocks[block_index].nodes.len();
 
-    for node_index in 0..node_count {
-        let mut continue_after_phi = false;
-        {
-            let node = &mut blocks[block_index].nodes[node_index];
-            if matches!(node.op, SsaOp::Phi { .. }) {
-                if let Some(reg) = rename_def(state, &mut node.dest) {
-                    defs.push(reg);
-                }
-                continue_after_phi = true;
-            } else {
-                node.op
-                    .rewrite_uses(|reference, _| rename_use(state, reference));
-                if let Some(reg) = rename_def(state, &mut node.dest) {
-                    defs.push(reg);
-                }
-                node.rewrite_secondary_defs(|reference| {
-                    if let Some(reg) = rename_def(state, reference) {
-                        defs.push(reg);
-                    }
-                });
-            }
+    for node in &mut blocks[block_index].nodes {
+        let is_phi = matches!(node.op, SsaOp::Phi { .. });
+        if !is_phi {
+            node.op
+                .rewrite_uses(|reference, _| rename_use(state, reference));
         }
-        if continue_after_phi {
-            continue;
+        defs.extend(rename_def(state, &mut node.dest));
+        if !is_phi {
+            node.rewrite_secondary_defs(|reference| defs.extend(rename_def(state, reference)));
         }
     }
 
@@ -255,8 +239,8 @@ impl RenameState {
             counter: vec![1; num_regs],
             stacks: vec![VersionStack::default(); num_regs],
         };
-        for reg in 0..num_params.min(num_regs) {
-            state.stacks[reg].push(0);
+        for stack in state.stacks.iter_mut().take(num_params) {
+            stack.push(0);
         }
         state
     }
