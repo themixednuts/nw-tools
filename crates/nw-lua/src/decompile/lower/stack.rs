@@ -6,24 +6,20 @@
 //! instruction reads them, and a value that breaks the discipline must have been a
 //! `local`.
 
-use std::{
-    cell::Cell,
-    collections::{BTreeMap, HashMap},
-    ops::Range,
-    rc::Rc,
-};
+use std::{cell::Cell, collections::BTreeMap, ops::Range, rc::Rc};
 
 use crate::{
     LuaError,
     bytecode::{OpcodeTable, SemanticOp as Op},
     chunk::{Constant, Proto},
     decompile::{
-        ast::{Block, Expr, FuncBody, Name, Stmt, TableField, binding_references_in_func_body},
+        ast::{Block, Expr, FuncBody, Name, Stmt, TableField, expr_depth},
         identifier::is_valid_identifier,
     },
 };
 
 use super::{
+    Closures, MAX_DEPTH,
     code::Code,
     control::Frame,
     flow::{Flow, writes},
@@ -31,6 +27,7 @@ use super::{
     loops::Loop,
     names::{DebugLocal, Names},
     regions::ValueRegions,
+    too_deep,
     values::and_nil_or,
 };
 
@@ -109,6 +106,8 @@ pub(super) enum Value {
 #[derive(Debug, Clone)]
 pub(super) struct TableValue {
     fields: Vec<(u32, TableField)>,
+    /// List items stored so far.
+    listed: usize,
     /// Record fields the `NEWTABLE` size hint still allows.
     records_left: usize,
     /// List items the size hint still allows.
@@ -125,6 +124,12 @@ pub(super) struct Slot {
     /// Creation order, which list items share with record fields.
     pub(super) order: u32,
 }
+
+/// How many locals a function can have in scope (`LUAI_MAXVARS`).
+const MAX_LOCALS: usize = 200;
+
+/// How many list items one `SETLIST` stores (`LFIELDS_PER_FLUSH`).
+const ITEMS_PER_BATCH: usize = 50;
 
 /// Creation order of a slot nothing wrote, which is older than any other.
 pub(super) const RESERVED: u32 = 0;
@@ -155,6 +160,8 @@ pub(super) struct Machine<'a> {
     /// Whether debug information says where locals start and end.
     pub(super) has_scopes: bool,
     pub(super) locals: Vec<Rc<Local>>,
+    /// How many locals the source has in scope, which can be more than hold a register.
+    pub(super) declared: usize,
     pub(super) pending: Vec<Slot>,
     pub(super) statements: Vec<Stmt>,
     pub(super) depth: usize,
@@ -173,7 +180,7 @@ pub(super) struct Machine<'a> {
     pub(super) dropped_from: usize,
     /// The condition of an `x and nil or` whose value is the next constant operand.
     pub(super) discarded: Option<Expr>,
-    pub(super) children: HashMap<usize, FuncBody>,
+    pub(super) closures: Closures,
     pub(super) order: u32,
     /// Creation order of the newest slot that became a local.
     pub(super) newest_declared: u32,
@@ -237,10 +244,9 @@ impl Machine<'_> {
         if !matches!(slot.value, Value::Expr(_) | Value::Table(_)) || slot.order <= self.settled {
             return false;
         }
-        let reads = self
-            .flow
-            .reads_from(&self.code, self.table, slot.after, reg);
-        reads.pcs.len() == 1 && !reads.captured
+        self.flow
+            .only_read(&self.code, self.table, slot.after, reg)
+            .is_some()
     }
 
     /// Read operands in evaluation order.
@@ -276,7 +282,8 @@ impl Machine<'_> {
             else {
                 break;
             };
-            if !self.is_temporary(reg) {
+            // An operand reads a local in place, so a copy of one is a local as well.
+            if !self.is_temporary(reg) || self.is_local_copy(reg) {
                 break;
             }
             inlined[found] = Some(reg);
@@ -435,6 +442,7 @@ impl Machine<'_> {
                 }
                 value => vec![finish(pc, value)?],
             };
+            self.count_locals(pc, group)?;
             let first = self.locals.len();
             let names = (first..first + group)
                 .map(|reg| self.names.local(reg))
@@ -452,6 +460,19 @@ impl Machine<'_> {
         self.declare_through(pc, self.top() - 1)
     }
 
+    /// Count `count` more locals in scope.
+    pub(super) fn count_locals(&mut self, pc: usize, count: usize) -> Step<()> {
+        self.declared += count;
+        if self.declared <= MAX_LOCALS {
+            return Ok(());
+        }
+        retry(
+            Hint::CloseScopes,
+            pc,
+            format!("more than {MAX_LOCALS} locals are in scope"),
+        )
+    }
+
     /// Emit `local names = values` and give the names the next registers.
     pub(super) fn declare(
         &mut self,
@@ -463,7 +484,7 @@ impl Machine<'_> {
         // `local x = function` lets the body see an outer `x`; `local function x`
         // does not.
         let is_shadowing = match (names.as_slice(), values.as_slice()) {
-            ([name], [Expr::Function(body)]) => self.refers_to_outer(body, name),
+            ([name], [Expr::Function(body)]) => self.captures_outer(body, name),
             _ => false,
         };
         self.locals.extend(names.iter().map(|name| {
@@ -494,15 +515,15 @@ impl Machine<'_> {
         });
     }
 
-    /// Return whether `body` uses a local or upvalue in scope that is spelled `name`.
-    fn refers_to_outer(&self, body: &FuncBody, name: &Name) -> bool {
-        self.locals
-            .iter()
-            .map(|local| &local.name)
-            .chain(self.names.upvalues())
-            .filter(|outer| outer.as_bytes() == name.as_bytes())
-            .filter_map(Name::binding)
-            .any(|outer| binding_references_in_func_body(body, outer))
+    /// Return whether `body` captures a variable other than `name` with its spelling.
+    fn captures_outer(&self, body: &FuncBody, name: &Name) -> bool {
+        body.closure
+            .and_then(|pc| self.closures.get(&pc))
+            .is_some_and(|(_, captured)| {
+                captured
+                    .iter()
+                    .any(|outer| outer.as_bytes() == name.as_bytes() && !outer.same_binding(name))
+            })
     }
 
     /// Write `value` to `reg`. `writers` spans the instructions that computed it.
@@ -534,8 +555,9 @@ impl Machine<'_> {
             }
             self.reuse(writers.start, reg)?;
         }
-        self.reserve(reg, writers.start);
+        self.reserve(reg, writers.start)?;
         self.push(value, next);
+        self.check_depth()?;
         Ok(next)
     }
 
@@ -545,7 +567,11 @@ impl Machine<'_> {
         if self.speculation.is_some() && self.dropped_locals.is_none() {
             self.dropped_locals = Some(self.locals.clone());
         }
-        self.locals.truncate(reg);
+        if self.hints.closes_scopes() && self.speculation.is_none() {
+            self.end_scope(pc, reg)?;
+        } else {
+            self.locals.truncate(reg);
+        }
         self.dropped_from = self.dropped_from.min(reg);
         Ok(())
     }
@@ -561,14 +587,44 @@ impl Machine<'_> {
     ///
     /// They belong to `local x` statements, which compile to nothing when no code
     /// reads the `nil`. Those come before whatever is being lowered.
-    pub(super) fn reserve(&mut self, reg: usize, pc: usize) {
+    pub(super) fn reserve(&mut self, reg: usize, pc: usize) -> Step<()> {
         while self.top() < reg {
+            self.expect_unwritten(pc, self.top())?;
             self.pending.push(Slot {
                 value: Value::Unset,
                 after: pc,
                 order: RESERVED,
             });
         }
+        Ok(())
+    }
+
+    /// Fail if code from `pc` reads what a value whose scope has ended left in `reg`.
+    ///
+    /// `luac` sets a `local x` to `nil` unless nothing can have written its register.
+    pub(super) fn expect_unwritten(&self, pc: usize, reg: usize) -> Step<()> {
+        let is_written =
+            |before| self.code.is_reachable(before) && writes(&self.code, before).contains(&reg);
+        let mut before =
+            std::iter::successors(self.code.previous(pc), |pc| self.code.previous(*pc));
+        if self.flow.is_live(pc, reg) && before.any(is_written) {
+            return unsupported(pc, format!("register {reg} is read after its scope"));
+        }
+        Ok(())
+    }
+
+    /// Fail when an expression gets too deep to work with.
+    fn check_depth(&mut self) -> Step<()> {
+        // Measuring takes as long as the expressions are large.
+        if self.order.is_multiple_of(1024)
+            && self.pending.iter_mut().any(|slot| match &mut slot.value {
+                Value::Expr(value) => expr_depth(value) > MAX_DEPTH,
+                _ => false,
+            })
+        {
+            return Err(too_deep().into());
+        }
+        Ok(())
     }
 
     pub(super) fn push(&mut self, value: Value, after: usize) {
@@ -604,19 +660,15 @@ impl Machine<'_> {
         }
         let mut writers = writers.clone();
         for _ in 0..self.code.len() {
+            let read = self
+                .flow
+                .only_read(&self.code, self.table, writers.end, reg);
+            let Some(read) = read else {
+                return false;
+            };
             if self.flow.is_shared(&self.code, self.table, &writers, reg) {
                 return false;
             }
-            let reads = self
-                .flow
-                .reads_from(&self.code, self.table, writers.end, reg);
-            let [read] = reads.pcs.as_slice() else {
-                return false;
-            };
-            if reads.captured {
-                return false;
-            }
-            let read = *read;
             match self.code.op(read) {
                 Op::Call | Op::TailCall | Op::Concat | Op::SelfOp | Op::ForPrep | Op::TForLoop => {
                     return self.code.op(read) != Op::SelfOp || self.code.a(read) == reg;
@@ -660,6 +712,7 @@ impl Machine<'_> {
             && !shares_statement
         {
             let body = self.statements.split_off(statement);
+            self.declared -= declared_names(&body);
             self.statements.push(Stmt::Do(Block::new(body)));
         }
         Ok(())
@@ -752,9 +805,22 @@ impl Machine<'_> {
             .iter()
             .map(|local| self.names.debug_local(local))
             .collect();
+        self.count_locals(pc, starting.len())?;
         self.declare(names, Some(scope_end), values);
         Ok(())
     }
+}
+
+/// How many locals `statements` leave in scope.
+fn declared_names(statements: &[Stmt]) -> usize {
+    statements
+        .iter()
+        .map(|statement| match statement {
+            Stmt::Local { names, .. } => names.len(),
+            Stmt::Function { local: true, .. } => 1,
+            _ => 0,
+        })
+        .sum()
 }
 
 /// What to do with a call or `...` that ends a list but keeps only one result.
@@ -827,6 +893,7 @@ impl TableValue {
     pub(super) const fn new(items: usize, records: usize) -> Self {
         Self {
             fields: Vec::new(),
+            listed: 0,
             records_left: records,
             items_left: items,
             open: false,
@@ -851,7 +918,12 @@ impl TableValue {
         self.fields.push((order, field));
     }
 
-    pub(super) fn push_items(&mut self, pc: usize, slots: Vec<Slot>) -> Step<()> {
+    /// Add the list items `SETLIST` stores as the `batch`th fifty.
+    pub(super) fn push_items(&mut self, pc: usize, batch: usize, slots: Vec<Slot>) -> Step<()> {
+        if self.open || batch.checked_sub(1) != Some(self.listed / ITEMS_PER_BATCH) {
+            return unsupported(pc, "list items are stored out of order");
+        }
+        self.listed += slots.len();
         self.open = matches!(
             slots.last(),
             Some(Slot {

@@ -101,6 +101,7 @@ crates/nw-lua/
   src/
     lib.rs                   public API: parse / disassemble / decompile / build_ssa
     error.rs                 LuaError (thiserror)
+    big_stack.rs             runs the recursive passes with room for deep code
     version.rs               recognized LuaVersion + complete LuaTarget capability
     chunk/                   [LuaChunk.pas]
       mod.rs                 Chunk, Proto, Constant, LocVar, UpvalDesc, Header
@@ -132,6 +133,7 @@ crates/nw-lua/
       ast/                   compact decompiler IR (the working tree passes build + rewrite)
         mod.rs               re-exports; Block, Name, BinOp, UnOp, TableField, FuncBody
         bindings.rs          one identity-aware usage/collision/rename traversal
+        shape.rs             how deep a tree is and which function bodies it still lacks
         stmt.rs              Stmt
         expr.rs              Expr
       lower/                 bytecode → ast::Block, one function at a time (§5)
@@ -288,8 +290,10 @@ over a stack of registers and undoes those shapes in order:
 
 - **Locals and temporaries.** Active locals fill the bottom of the register stack. Every value
   above them is a temporary, which one later instruction consumes. A value read twice, written
-  again, or captured is a local. Debug info, when a chunk has it, names the locals and their
-  scopes; if it contradicts the code, the function is lowered again without it.
+  again, or captured is a local. So is a copy of a local that an operator reads, because `luac`
+  reads a local operand in place; writing the original there would see later changes to it. Debug
+  info, when a chunk has it, names the locals and their scopes; if it contradicts the code, the
+  function is lowered again without it.
 - **Values with jumps.** `a and b`, `x or y` and `p < q` kept as a value compile to a run of tests
   that ends at one register write. `regions` finds these runs; `short_circuit` turns the jumps
   back into operators.
@@ -300,9 +304,13 @@ over a stack of registers and undoes those shapes in order:
 - **Ambiguous shapes.** A few sequences have more than one reading. Lowering takes the usual one.
   If the function then fits no source, the failure names the choice behind it as a `Hint`, and
   the function is lowered again with that choice reversed. A hint that repeats ends the search.
+- **Nested functions.** A `CLOSURE` leaves a gap, filled once the function around it is settled.
+  Each function is lowered once per attempt of its own, however deep it sits.
 
-Bytecode that no source compiles to is `LuaError::Unsupported`. Lowering never drops or guesses
-code to get past it.
+Bytecode that no source compiles to is an error: `code::check` rejects operands `luac` never
+writes, and lowering rejects shapes and reads of dead registers it cannot express. The checks do
+not cover the register of a `CLOSE` or the size hints of a `NEWTABLE`, so damage there can go
+unnoticed. Code nested more than `lower::MAX_DEPTH` levels is an error too.
 
 The idiomatic pass then applies small, orthogonal rewrite rules bottom-up to fixpoint. Each rule
 preserves behavior, renames only synthetic names, and is binding-aware.
@@ -324,4 +332,6 @@ asset header, which `nw-tools` strips. `--opcode-table` covers builds with shuff
 - Exact output: `tests/round_trip.rs` decompiles `fixtures/round_trip/*.luac` and compares the
   source text. Its fixtures are the shapes that are easy to misread. Add one with every
   lowering fix.
+- Limits: `tests/limits.rs` builds damaged and very deep chunks in memory. They must end in source
+  or an error, never a panic or a stack overflow.
 - `full_moon` re-parse of every `--mode dec` output as a syntactic gate.

@@ -1,8 +1,8 @@
 # nw-lua
 
 Lua 5.1 bytecode parsing, disassembly, SSA dumping, and decompilation for New World tools.
-The decompiler undoes what `luac` does. Bytecode that no Lua source compiles to is an error, never
-a guess; see [ARCHITECTURE.md](ARCHITECTURE.md).
+The decompiler undoes what `luac` does, and reports an error for bytecode it cannot write as Lua
+source; see [ARCHITECTURE.md](ARCHITECTURE.md).
 Lua 5.2 through 5.5 release tags are recognized at the input boundary, but only
 the complete Lua 5.1 target may enter the compiler pipeline.
 

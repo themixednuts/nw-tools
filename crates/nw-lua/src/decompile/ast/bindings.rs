@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::{BindingId, Block, Expr, FuncBody, Name, Stmt, TableField};
+use super::{BindingId, Block, Expr, FuncBody, IMPLICIT_ARG, Name, Stmt, TableField};
 
 /// Source contexts in which one binding is read.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -26,11 +26,6 @@ impl BindingUsage {
     pub(crate) const fn value_reads(self) -> usize {
         self.value_reads
     }
-
-    #[must_use]
-    const fn is_used(self) -> bool {
-        self.receiver_reads > 0 || self.value_reads > 0
-    }
 }
 
 /// Return how `binding` is read in `block`, distinguishing `binding.member`
@@ -49,12 +44,6 @@ pub(crate) fn binding_usages_in_block(block: &Block) -> HashMap<BindingId, Bindi
     let mut usages = HashMap::new();
     collect_block_usages(block, &mut usages);
     usages
-}
-
-/// Return whether a function body reads `binding`.
-#[must_use]
-pub(crate) fn binding_references_in_func_body(body: &FuncBody, binding: &BindingId) -> bool {
-    binding_usage_in_block(&body.body, binding).is_used()
 }
 
 fn collect_block_usages(block: &Block, usages: &mut HashMap<BindingId, BindingUsage>) {
@@ -245,8 +234,8 @@ impl<'a> RenameInspection<'a> {
     fn inspect_name(&mut self, name: &Name) {
         match name.binding() {
             Some(binding) if binding == self.target => self.target_seen = true,
-            Some(_) if name.as_bytes() == self.spelling => self.collision = true,
-            Some(_) | None => {}
+            _ if name.as_bytes() == self.spelling => self.collision = true,
+            _ => {}
         }
     }
 
@@ -263,6 +252,10 @@ impl<'a> RenameInspection<'a> {
     }
 
     fn inspect_func_body(&mut self, body: &FuncBody) {
+        if body.is_vararg {
+            // A function taking `...` has a hidden `arg` parameter.
+            self.inspect_name(&Name::new(IMPLICIT_ARG));
+        }
         if let Some(receiver) = &body.implicit_receiver {
             self.inspect_name(receiver);
         }

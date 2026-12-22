@@ -10,6 +10,7 @@ pub mod error;
 pub mod ir;
 pub mod version;
 
+mod big_stack;
 pub mod decompile;
 pub mod emit;
 pub(crate) mod number;
@@ -59,7 +60,7 @@ pub fn disassemble_with(bytes: &[u8], table: &bytecode::OpcodeTable) -> Result<S
 /// opcode table in this phase.
 pub fn ssa_dump(bytes: &[u8]) -> Result<String, LuaError> {
     let (chunk, table) = parse_with_builtin_table(bytes)?;
-    Ok(ssa_dump_chunk_with_table(&chunk, &table))
+    ssa_dump_chunk_with_table(&chunk, &table)
 }
 
 /// Parse a Lua binary chunk and dump SSA with a caller-supplied opcode table.
@@ -71,7 +72,7 @@ pub fn ssa_dump(bytes: &[u8]) -> Result<String, LuaError> {
 pub fn ssa_dump_with(bytes: &[u8], table: &bytecode::OpcodeTable) -> Result<String, LuaError> {
     let chunk = parse_chunk(bytes)?;
     ensure_compatible_table(&chunk, table)?;
-    Ok(ssa_dump_chunk_with_table(&chunk, table))
+    ssa_dump_chunk_with_table(&chunk, table)
 }
 
 /// Parse and decompile a Lua binary chunk into formatted Lua source.
@@ -213,8 +214,11 @@ fn disassemble_chunk_with_table(chunk: &chunk::Chunk, table: &bytecode::OpcodeTa
     out
 }
 
-fn ssa_dump_chunk_with_table(chunk: &chunk::Chunk, table: &bytecode::OpcodeTable) -> String {
-    ir::dump::dump_proto_tree(&chunk.root, table)
+fn ssa_dump_chunk_with_table(
+    chunk: &chunk::Chunk,
+    table: &bytecode::OpcodeTable,
+) -> Result<String, LuaError> {
+    big_stack::run(|| Ok(ir::dump::dump_proto_tree(&chunk.root, table)))
 }
 
 fn decompile_chunk_with_table(
@@ -238,13 +242,11 @@ fn decompile_chunk_with_table_options_and_module_stem(
     options: DecompOptions,
     fallback_module_stem: Option<&str>,
 ) -> Result<String, LuaError> {
-    let block = decompile::decompile_proto_with_options_and_module_stem(
-        &chunk.root,
-        table,
-        options,
-        fallback_module_stem,
-    )?;
-    emit::to_source(&block)
+    big_stack::run(|| {
+        let block =
+            decompile::decompile_proto_here(&chunk.root, table, options, fallback_module_stem)?;
+        emit::to_source_here(&block)
+    })
 }
 
 fn ensure_compatible_table(

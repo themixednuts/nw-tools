@@ -11,13 +11,16 @@ use std::{
 
 mod bindings;
 mod expr;
+mod shape;
 mod stmt;
 
 pub(crate) use bindings::{
-    BindingUsage, binding_references_in_func_body, binding_spelling_available_in_block,
-    binding_spelling_available_in_func_body, binding_usage_in_block, binding_usages_in_block,
-    rename_binding_in_block, rename_binding_in_func_body,
+    BindingUsage, binding_spelling_available_in_block, binding_spelling_available_in_func_body,
+    binding_usage_in_block, binding_usages_in_block, rename_binding_in_block,
+    rename_binding_in_func_body,
 };
+pub(crate) use shape::{block_shape, expr_depth};
+
 pub use expr::Expr;
 pub use stmt::Stmt;
 
@@ -253,6 +256,9 @@ pub enum TableField {
     ExprKey { key: Expr, value: Expr },
 }
 
+/// The parameter Lua 5.1 adds to a function that takes `...`.
+pub(crate) const IMPLICIT_ARG: &str = "arg";
+
 /// A function body.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FuncBody {
@@ -261,6 +267,9 @@ pub struct FuncBody {
     pub params: Vec<Name>,
     pub is_vararg: bool,
     pub body: Block,
+    /// The pc of the `CLOSURE` that makes this function, while its body is still to be
+    /// lowered.
+    pub(crate) closure: Option<usize>,
 }
 
 impl FuncBody {
@@ -271,6 +280,15 @@ impl FuncBody {
             params,
             is_vararg,
             body,
+            closure: None,
+        }
+    }
+
+    /// A body to fill in once the function around it is lowered.
+    pub(crate) fn missing(closure: usize) -> Self {
+        Self {
+            closure: Some(closure),
+            ..Self::new(Vec::new(), false, Block::empty())
         }
     }
 }

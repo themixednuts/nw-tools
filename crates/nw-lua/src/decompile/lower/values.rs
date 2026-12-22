@@ -92,7 +92,7 @@ impl Machine<'_> {
             Op::Test | Op::TestSet => 1,
             _ => 2,
         };
-        self.reserve(region.reg, pc);
+        self.reserve(region.reg, pc)?;
         if self.is_local(region.reg) || region.reg < self.top() {
             let first = (self.code.op(pc) == Op::Test && self.code.a(pc) == region.reg)
                 .then(|| self.code.previous(pc))

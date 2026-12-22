@@ -1,6 +1,6 @@
 //! Decompilation of Lua 5.1 prototypes into the compact decompiler IR.
 
-use crate::{LuaError, bytecode::OpcodeTable, chunk::Proto};
+use crate::{LuaError, big_stack, bytecode::OpcodeTable, chunk::Proto};
 
 pub mod ast;
 pub mod identifier;
@@ -65,6 +65,16 @@ pub fn decompile_proto_with_options(
 /// Returns [`LuaError::Malformed`] for damaged bytecode and
 /// [`LuaError::Unsupported`] for code no Lua 5.1 source compiles to.
 pub fn decompile_proto_with_options_and_module_stem(
+    proto: &Proto,
+    table: &OpcodeTable,
+    options: DecompOptions,
+    fallback_module_stem: Option<&str>,
+) -> Result<ast::Block, LuaError> {
+    big_stack::run(|| decompile_proto_here(proto, table, options, fallback_module_stem))
+}
+
+/// [`decompile_proto_with_options_and_module_stem`] on the current stack.
+pub(crate) fn decompile_proto_here(
     proto: &Proto,
     table: &OpcodeTable,
     options: DecompOptions,

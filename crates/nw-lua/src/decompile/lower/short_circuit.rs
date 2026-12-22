@@ -5,6 +5,8 @@
 //! out of the expression. [`reduce`] merges neighbouring operands until one is left,
 //! which undoes that for any nesting.
 
+use std::collections::HashSet;
+
 use crate::decompile::ast::{BinOp, Expr, UnOp};
 
 /// Where an operand's jump goes when it is taken. Otherwise control falls through to
@@ -45,6 +47,15 @@ pub(super) struct Operand {
     pub(super) exit: Exit,
 }
 
+/// How two neighbouring operands become one.
+struct Merge {
+    join: fn(Expr, Expr) -> Expr,
+    /// The truth of each operand its value stands for, when only its truth matters.
+    left: Option<bool>,
+    right: Option<bool>,
+    exit: Exit,
+}
+
 /// Merge operands until no pair can be merged.
 ///
 /// `after` is the pc control falls through to after the last operand. `same` compares
@@ -54,57 +65,66 @@ pub(super) fn reduce(
     after: usize,
     same: impl Fn(usize, usize) -> bool,
 ) -> Vec<Operand> {
-    while let Some((index, merged)) = merge_step(&operands, after, &same) {
-        operands[index] = merged;
-        operands.remove(index + 1);
+    while let Some((index, merge)) = next_merge(&operands, after, &same) {
+        let right = operands.remove(index + 1).value;
+        let operand = &mut operands[index];
+        let left = std::mem::replace(&mut operand.value, Expr::Nil);
+        let value = |value, positive: Option<bool>| match positive {
+            Some(positive) => truth(value, positive),
+            None => value,
+        };
+        operand.value = (merge.join)(value(left, merge.left), value(right, merge.right));
+        operand.exit = merge.exit;
     }
     operands
 }
 
-fn merge_step(
+/// Find the first pair that can be merged, by the index of its first operand.
+fn next_merge(
     operands: &[Operand],
     after: usize,
     same: &impl Fn(usize, usize) -> bool,
-) -> Option<(usize, Operand)> {
-    let is_entered = |index: usize| {
-        operands
-            .iter()
-            .filter_map(|operand| operand.exit.target())
-            .any(|target| target == operands[index].start)
-    };
+) -> Option<(usize, Merge)> {
+    let entered = operands
+        .iter()
+        .filter_map(|operand| operand.exit.target())
+        .collect::<HashSet<_>>();
     let pairs = || {
         operands
-            .windows(2)
+            .array_windows::<2>()
             .enumerate()
-            .filter(|(index, _)| !is_entered(index + 1))
+            .filter(|(_, [_, y])| !entered.contains(&y.start))
     };
 
     // `x` skips `y`: the pair is `x and y` or `x or y` with `y`'s exit.
-    for (index, pair) in pairs() {
-        let [x, y] = pair else { continue };
+    let skipped = pairs().find_map(|(index, [x, y])| {
         let Exit::Jump { target, when } = x.exit else {
-            continue;
+            return None;
         };
         let skips = operands
             .get(index + 2)
             .map_or_else(|| same(target, after), |next| next.start == target);
         if !skips || y.exit.target() == Some(target) {
-            continue;
+            return None;
         }
-        let value = if y.exit.taken_when() {
-            and(truth(x.value.clone(), !when), y.value.clone())
-        } else {
-            or(truth(x.value.clone(), when), y.value.clone())
+        let is_and = y.exit.taken_when();
+        let merge = Merge {
+            join: if is_and { and } else { or },
+            left: Some(when != is_and),
+            right: None,
+            exit: y.exit,
         };
-        return Some((index, merged(x, value, y.exit)));
+        Some((index, merge))
+    });
+    if skipped.is_some() {
+        return skipped;
     }
 
     // Both leave to the same place.
-    for (index, pair) in pairs() {
-        let [x, y] = pair else { continue };
-        let (value, exit) = match (x.exit, y.exit) {
-            (Exit::True, Exit::True) => (or(x.value.clone(), y.value.clone()), Exit::True),
-            (Exit::False, Exit::False) => (and(x.value.clone(), y.value.clone()), Exit::False),
+    pairs().find_map(|(index, [x, y])| {
+        let (join, left, right, exit): (fn(Expr, Expr) -> Expr, _, _, _) = match (x.exit, y.exit) {
+            (Exit::True, Exit::True) => (or, None, None, Exit::True),
+            (Exit::False, Exit::False) => (and, None, None, Exit::False),
             (
                 Exit::Jump { target, when },
                 Exit::Jump {
@@ -113,31 +133,25 @@ fn merge_step(
                 },
             ) if same(target, other) => {
                 if when && other_when {
-                    (or(x.value.clone(), y.value.clone()), x.exit)
+                    (or, None, None, x.exit)
                 } else {
-                    let falls = |operand: &Operand, when: bool| truth(operand.value.clone(), !when);
-                    (
-                        and(falls(x, when), falls(y, other_when)),
-                        Exit::Jump {
-                            target,
-                            when: false,
-                        },
-                    )
+                    let exit = Exit::Jump {
+                        target,
+                        when: false,
+                    };
+                    (and, Some(!when), Some(!other_when), exit)
                 }
             }
-            _ => continue,
+            _ => return None,
         };
-        return Some((index, merged(x, value, exit)));
-    }
-    None
-}
-
-fn merged(first: &Operand, value: Expr, exit: Exit) -> Operand {
-    Operand {
-        start: first.start,
-        value,
-        exit,
-    }
+        let merge = Merge {
+            join,
+            left,
+            right,
+            exit,
+        };
+        Some((index, merge))
+    })
 }
 
 /// Combine reduced operands with the value the expression ends on.
