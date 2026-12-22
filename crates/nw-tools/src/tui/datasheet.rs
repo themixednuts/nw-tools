@@ -832,8 +832,8 @@ impl DatasheetView {
     fn visible_cols(&self, avail: usize) -> Vec<usize> {
         let mut cols = Vec::new();
         let mut used = self.gutter + COL_GAP;
-        for index in self.col_off..self.data.columns.len() {
-            let width = self.col_widths[index] + COL_GAP;
+        for (index, width) in self.col_widths.iter().enumerate().skip(self.col_off) {
+            let width = width + COL_GAP;
             if !cols.is_empty() && used + width > avail {
                 break;
             }
