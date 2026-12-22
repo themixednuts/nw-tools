@@ -123,8 +123,7 @@ fn main() {
         .unwrap_or(20);
 
     let parsed = parsed_samples();
-    let ssa = ssa_samples(&parsed);
-    let blocks = ast_samples(&parsed, &ssa);
+    let blocks = ast_samples(&parsed);
 
     let results = [
         measure("full_decompile", iterations, SAMPLES.len(), || {
@@ -147,27 +146,25 @@ fn main() {
                 black_box(ssa);
             }
         }),
-        measure("decompile_ast_core", iterations, ssa.len(), || {
-            for item in &ssa {
+        measure("decompile_ast_core", iterations, parsed.len(), || {
+            for item in &parsed {
                 let block = nw_lua::decompile::decompile_proto_with_options(
-                    black_box(&item.parsed.chunk.root),
-                    black_box(&item.ssa),
-                    black_box(&item.parsed.table),
+                    black_box(&item.chunk.root),
+                    black_box(&item.table),
                     DecompOptions::core(),
                 )
-                .unwrap_or_else(|err| panic!("{}: {err}", item.parsed.name));
+                .unwrap_or_else(|err| panic!("{}: {err}", item.name));
                 black_box(block);
             }
         }),
-        measure("decompile_ast_idiomatic", iterations, ssa.len(), || {
-            for item in &ssa {
+        measure("decompile_ast_idiomatic", iterations, parsed.len(), || {
+            for item in &parsed {
                 let block = nw_lua::decompile::decompile_proto_with_options(
-                    black_box(&item.parsed.chunk.root),
-                    black_box(&item.ssa),
-                    black_box(&item.parsed.table),
+                    black_box(&item.chunk.root),
+                    black_box(&item.table),
                     DecompOptions::idiomatic(),
                 )
-                .unwrap_or_else(|err| panic!("{}: {err}", item.parsed.name));
+                .unwrap_or_else(|err| panic!("{}: {err}", item.name));
                 black_box(block);
             }
         }),
@@ -197,11 +194,6 @@ struct ParsedSample {
     table: OpcodeTable,
 }
 
-struct SsaSample<'a> {
-    parsed: &'a ParsedSample,
-    ssa: ir::SsaFunction,
-}
-
 struct AstSample {
     name: &'static str,
     block: nw_lua::decompile::ast::Block,
@@ -223,24 +215,12 @@ fn parsed_samples() -> Vec<ParsedSample> {
         .collect()
 }
 
-fn ssa_samples(parsed: &[ParsedSample]) -> Vec<SsaSample<'_>> {
+fn ast_samples(parsed: &[ParsedSample]) -> Vec<AstSample> {
     parsed
         .iter()
-        .map(|parsed| SsaSample {
-            parsed,
-            ssa: ir::build_ssa(&parsed.chunk.root, &parsed.table),
-        })
-        .collect()
-}
-
-fn ast_samples(parsed: &[ParsedSample], ssa: &[SsaSample<'_>]) -> Vec<AstSample> {
-    parsed
-        .iter()
-        .zip(ssa)
-        .map(|(parsed, ssa)| {
+        .map(|parsed| {
             let block = nw_lua::decompile::decompile_proto_with_options(
                 &parsed.chunk.root,
-                &ssa.ssa,
                 &parsed.table,
                 DecompOptions::idiomatic(),
             )

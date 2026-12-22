@@ -161,6 +161,27 @@ fn cli_batch_requires_an_output_directory() {
     assert!(stderr.contains("require --out-dir <DIR>"), "{stderr}");
 }
 
+#[test]
+fn cli_accepts_options_after_the_input_file() {
+    let output = command()
+        .arg(fixture("shopcommon.luac"))
+        .args(["--mode", "dis"])
+        .output()
+        .expect("run nw-lua with a trailing option");
+
+    let stdout = assert_success(output, "trailing --mode dis");
+    assert!(stdout.contains("GETGLOBAL"), "{stdout}");
+}
+
+#[test]
+fn cli_without_an_input_file_prints_usage() {
+    let output = command().output().expect("run nw-lua without inputs");
+
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Usage: nw-lua"), "{stderr}");
+}
+
 fn assert_success(output: Output, context: &str) -> String {
     assert!(
         output.status.success(),

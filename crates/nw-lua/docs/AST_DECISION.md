@@ -20,8 +20,7 @@ For 5.1-only output, use `full_moon::LuaVersion::lua51()` and
 feature enabled in the crate so the builder can also materialize 5.2-5.4 syntax
 when later bytecode versions are added.
 
-This fits the pipeline in `ARCHITECTURE.md`: SSA and region structuring do the
-hard transformations, then a small `LuaAstBuilder` adapter constructs a complete
+This fits the pipeline in `ARCHITECTURE.md`: lowering recovers the structure, then a small `LuaAstBuilder` adapter constructs a complete
 `full_moon::ast::Block` once, serializes it, formats it, and reparses the result.
 The Lua AST is not a rewrite arena.
 

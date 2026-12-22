@@ -19,7 +19,9 @@ impl CleanContext {
         }
     }
 
-    pub fn allows_guard_return(&self) -> bool {
+    /// Return whether the block is a whole function body, whose locals nothing after
+    /// it can see.
+    pub fn is_function_body(&self) -> bool {
         self.block_role == BlockRole::FunctionBody
     }
 

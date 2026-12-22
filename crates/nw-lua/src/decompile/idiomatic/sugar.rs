@@ -1,10 +1,9 @@
 use crate::decompile::{
     ast::{
-        Block, Expr, FuncBody, FunctionName, Name, Stmt, binding_references_in_func_body,
-        binding_spelling_available_in_func_body, binding_usage_in_block,
-        rename_binding_in_func_body,
+        Block, Expr, FuncBody, FunctionName, Name, Stmt, binding_spelling_available_in_func_body,
+        binding_usage_in_block, rename_binding_in_func_body,
     },
-    naming::is_valid_identifier,
+    identifier::is_valid_identifier,
 };
 
 use super::engine::{CleanContext, Rewrite, Rule};
@@ -25,43 +24,6 @@ impl Rule for AssignmentFunctionSugar {
         Rewrite::changed(Stmt::FunctionDecl {
             name,
             body: body.clone(),
-        })
-    }
-}
-
-pub struct LocalFunctionSugar;
-
-impl Rule for LocalFunctionSugar {
-    fn rewrite_stmt(&self, stmt: Stmt, _ctx: &CleanContext) -> Rewrite<Stmt> {
-        let Stmt::Local {
-            names,
-            attribs,
-            values,
-        } = stmt
-        else {
-            return Rewrite::unchanged(stmt);
-        };
-        let ([name], [Expr::Function(body)]) = (names.as_slice(), values.as_slice()) else {
-            return Rewrite::unchanged(Stmt::Local {
-                names,
-                attribs,
-                values,
-            });
-        };
-        let captures_declared_binding = name
-            .binding()
-            .is_none_or(|binding| binding_references_in_func_body(body, binding));
-        if !attribs.is_empty() || captures_declared_binding {
-            return Rewrite::unchanged(Stmt::Local {
-                names,
-                attribs,
-                values,
-            });
-        }
-        Rewrite::changed(Stmt::Function {
-            name: name.clone(),
-            body: body.clone(),
-            local: true,
         })
     }
 }

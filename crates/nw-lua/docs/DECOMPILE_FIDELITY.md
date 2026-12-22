@@ -4,6 +4,26 @@ This report tracks source-vs-decompile fidelity, not just whether emitted Lua
 parses or recompiles. The analyzer compares original Lua source against
 `nw-lua` output after compiling the original source with Lua 5.1 `luac.exe`.
 
+## Bytecode equivalence
+
+Lowering now undoes `luac`'s code generation instead of reconstructing source from SSA
+([ticket 013](wayfinder/tickets/013-invert-codegen.md)). It is measured on the 1,394 stripped
+scripts the game ships. Each decompiled script was compiled again, and a symbolic checker compared
+the calls, stores and returns on every path through each function with the original's.
+
+| | Before | After |
+| --- | ---: | ---: |
+| Scripts that fail to decompile | 21 | 0 |
+| Functions that behave differently | 4,269 | 0 |
+| Scripts whose opcodes are identical, without the idiomatic pass | not measured | 1,288 |
+
+The checker does not see 334 closures that sit in code that never runs. Random Lua programs, both
+stripped and with debug information, go through the same check. About 0.15% of the last 2,000
+stop with an error, and none came back with different behavior.
+
+The numbers from here on describe the SSA decompiler that this replaced. They compare source shape,
+not behavior.
+
 ## Permanent gate
 
 `tests/fidelity_gate.rs` is the permanent regression lock for the high-severity

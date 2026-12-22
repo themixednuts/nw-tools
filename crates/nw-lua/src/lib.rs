@@ -51,7 +51,7 @@ pub fn disassemble_with(bytes: &[u8], table: &bytecode::OpcodeTable) -> Result<S
     Ok(disassemble_chunk_with_table(&chunk, table))
 }
 
-/// Parse a Lua binary chunk and dump Phase 2 SSA for every prototype.
+/// Parse a Lua binary chunk and dump SSA for every prototype.
 ///
 /// # Errors
 ///
@@ -78,8 +78,7 @@ pub fn ssa_dump_with(bytes: &[u8], table: &bytecode::OpcodeTable) -> Result<Stri
 ///
 /// # Errors
 ///
-/// Returns [`LuaError`] when parsing, SSA construction, reconstruction, or
-/// source emission fails.
+/// Returns [`LuaError`] when parsing, lowering, or source emission fails.
 pub fn decompile(bytes: &[u8]) -> Result<String, LuaError> {
     decompile_with_options(bytes, DecompOptions::default())
 }
@@ -91,8 +90,7 @@ pub fn decompile(bytes: &[u8]) -> Result<String, LuaError> {
 ///
 /// # Errors
 ///
-/// Returns [`LuaError`] when parsing, SSA construction, reconstruction, or
-/// source emission fails.
+/// Returns [`LuaError`] when parsing, lowering, or source emission fails.
 pub fn decompile_core(bytes: &[u8]) -> Result<String, LuaError> {
     decompile_with_options(bytes, DecompOptions::core())
 }
@@ -101,8 +99,7 @@ pub fn decompile_core(bytes: &[u8]) -> Result<String, LuaError> {
 ///
 /// # Errors
 ///
-/// Returns [`LuaError`] when parsing, SSA construction, reconstruction, or
-/// source emission fails.
+/// Returns [`LuaError`] when parsing, lowering, or source emission fails.
 pub fn decompile_with_options(bytes: &[u8], options: DecompOptions) -> Result<String, LuaError> {
     decompile_with_options_and_module_stem(bytes, options, None)
 }
@@ -113,8 +110,7 @@ pub fn decompile_with_options(bytes: &[u8], options: DecompOptions) -> Result<St
 ///
 /// # Errors
 ///
-/// Returns [`LuaError`] when parsing, SSA construction, reconstruction, or
-/// source emission fails.
+/// Returns [`LuaError`] when parsing, lowering, or source emission fails.
 pub fn decompile_with_options_and_module_stem(
     bytes: &[u8],
     options: DecompOptions,
@@ -134,7 +130,7 @@ pub fn decompile_with_options_and_module_stem(
 /// # Errors
 ///
 /// Returns [`LuaError`] when parsing fails, the table version does not match the
-/// chunk version, SSA/decompilation fails, or source emission fails.
+/// chunk version, or lowering or source emission fails.
 pub fn decompile_with(bytes: &[u8], table: &bytecode::OpcodeTable) -> Result<String, LuaError> {
     decompile_with_table_options(bytes, table, DecompOptions::default())
 }
@@ -144,7 +140,7 @@ pub fn decompile_with(bytes: &[u8], table: &bytecode::OpcodeTable) -> Result<Str
 /// # Errors
 ///
 /// Returns [`LuaError`] when parsing fails, the table version does not match the
-/// chunk version, SSA/decompilation fails, or source emission fails.
+/// chunk version, or lowering or source emission fails.
 pub fn decompile_with_table_options(
     bytes: &[u8],
     table: &bytecode::OpcodeTable,
@@ -159,7 +155,7 @@ pub fn decompile_with_table_options(
 /// # Errors
 ///
 /// Returns [`LuaError`] when parsing fails, the table version does not match the
-/// chunk version, SSA/decompilation fails, or source emission fails.
+/// chunk version, or lowering or source emission fails.
 pub fn decompile_with_table_options_and_module_stem(
     bytes: &[u8],
     table: &bytecode::OpcodeTable,
@@ -190,7 +186,7 @@ pub fn decompile_annotated(bytes: &[u8]) -> Result<String, LuaError> {
 /// # Errors
 ///
 /// Returns [`LuaError`] when parsing fails, the table version does not match the
-/// chunk version, SSA/decompilation fails, or source emission fails.
+/// chunk version, or lowering or source emission fails.
 pub fn decompile_annotated_with(
     bytes: &[u8],
     table: &bytecode::OpcodeTable,
@@ -242,37 +238,13 @@ fn decompile_chunk_with_table_options_and_module_stem(
     options: DecompOptions,
     fallback_module_stem: Option<&str>,
 ) -> Result<String, LuaError> {
-    let block = reconstruct_chunk_with_table_options_and_module_stem(
-        chunk,
+    let block = decompile::decompile_proto_with_options_and_module_stem(
+        &chunk.root,
         table,
         options,
         fallback_module_stem,
     )?;
-    let source = emit::to_source(&block)?;
-    // An empty script compiles to its one final RETURN; anything longer lost code.
-    if source.trim().is_empty() && chunk.root.code.len() > 1 {
-        return Err(LuaError::Emit(format!(
-            "decompiled {} instructions to empty source",
-            chunk.root.code.len()
-        )));
-    }
-    Ok(source)
-}
-
-fn reconstruct_chunk_with_table_options_and_module_stem(
-    chunk: &chunk::Chunk,
-    table: &bytecode::OpcodeTable,
-    options: DecompOptions,
-    fallback_module_stem: Option<&str>,
-) -> Result<decompile::ast::Block, LuaError> {
-    let ssa = ir::build_ssa(&chunk.root, table);
-    decompile::decompile_proto_with_options_and_module_stem(
-        &chunk.root,
-        &ssa,
-        table,
-        options,
-        fallback_module_stem,
-    )
+    emit::to_source(&block)
 }
 
 fn ensure_compatible_table(
