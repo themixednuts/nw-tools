@@ -48,10 +48,10 @@ impl SearchAdapter for MannequinAdapter {
         let Some(bytes) = entry.bytes.as_ref() else {
             return Err("missing bytes".to_string());
         };
-        if let Some(kind) = cry_mannequin::MannequinXmlKind::from_source_path(entry.name) {
-            if kind != cry_mannequin::MannequinXmlKind::AnimationDatabase {
-                return xml_facts(kind, entry.name, bytes);
-            }
+        if let Some(kind) = cry_mannequin::MannequinXmlKind::from_source_path(entry.name)
+            && kind != cry_mannequin::MannequinXmlKind::AnimationDatabase
+        {
+            return xml_facts(kind, entry.name, bytes);
         }
         let mut facts = Vec::new();
         let mut group = String::new();

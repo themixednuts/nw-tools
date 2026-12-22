@@ -57,30 +57,30 @@ impl SearchAdapter for ObjectStreamAdapter {
         let mut facts = Vec::new();
         for (index, element) in stream.iter_recursive().enumerate() {
             let loc = index as u32;
-            if let Ok(text) = read_string(element) {
-                if !text.is_empty() {
-                    facts.push(FactDraft {
-                        field: element
-                            .field()
-                            .map(|name| name.to_string())
-                            .unwrap_or_default(),
-                        value: text.to_string(),
-                        kind: FactKind::ObjectValue,
-                        loc_a: loc,
-                        loc_b: 0,
-                    });
-                }
+            if let Ok(text) = read_string(element)
+                && !text.is_empty()
+            {
+                facts.push(FactDraft {
+                    field: element
+                        .field()
+                        .map(|name| name.to_string())
+                        .unwrap_or_default(),
+                    value: text.to_string(),
+                    kind: FactKind::ObjectValue,
+                    loc_a: loc,
+                    loc_b: 0,
+                });
             }
-            if let Some(field) = element.field() {
-                if !field.is_empty() {
-                    facts.push(FactDraft {
-                        field: String::new(),
-                        value: field.to_string(),
-                        kind: FactKind::ObjectField,
-                        loc_a: loc,
-                        loc_b: 0,
-                    });
-                }
+            if let Some(field) = element.field()
+                && !field.is_empty()
+            {
+                facts.push(FactDraft {
+                    field: String::new(),
+                    value: field.to_string(),
+                    kind: FactKind::ObjectField,
+                    loc_a: loc,
+                    loc_b: 0,
+                });
             }
         }
         Ok(facts)

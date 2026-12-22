@@ -49,16 +49,16 @@ impl SearchAdapter for AnimationAdapter {
                 loc_b: 0,
             });
         }
-        if let Some(path) = clip.caf.header.file_path {
-            if !path.is_empty() {
-                facts.push(FactDraft {
-                    field: "file_path".into(),
-                    value: path,
-                    kind: FactKind::Animation,
-                    loc_a: 0,
-                    loc_b: 0,
-                });
-            }
+        if let Some(path) = clip.caf.header.file_path
+            && !path.is_empty()
+        {
+            facts.push(FactDraft {
+                field: "file_path".into(),
+                value: path,
+                kind: FactKind::Animation,
+                loc_a: 0,
+                loc_b: 0,
+            });
         }
         Ok(facts)
     }

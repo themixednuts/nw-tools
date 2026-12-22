@@ -38,7 +38,12 @@ impl Crc32 {
         self.0
     }
 
+    /// Hash `value` as it is spelled.
     #[must_use]
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "this hashes any text, while `FromStr` parses and can fail"
+    )]
     pub fn from_str(value: &str) -> Self {
         Self(crc32fast::hash(value.as_bytes()))
     }

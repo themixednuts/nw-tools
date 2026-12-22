@@ -173,10 +173,10 @@ fn recover_tags_and_text(text: &str, facts: &mut Vec<FactDraft>) {
         }
         if let Some(rel) = bytes[end..].iter().position(|&byte| byte == b'>') {
             let close = end + rel;
-            if close + 1 < bytes.len() {
-                if let Some(next) = bytes[close + 1..].iter().position(|&byte| byte == b'<') {
-                    push_value(facts, String::new(), &text[close + 1..close + 1 + next]);
-                }
+            if close + 1 < bytes.len()
+                && let Some(next) = bytes[close + 1..].iter().position(|&byte| byte == b'<')
+            {
+                push_value(facts, String::new(), &text[close + 1..close + 1 + next]);
             }
             index = close + 1;
         } else {
