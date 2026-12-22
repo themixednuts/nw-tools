@@ -7,13 +7,12 @@ mod validate;
 #[cfg(test)]
 mod tests;
 
+use full_moon::LuaVersion;
 use stylua_lib::{Config, OutputVerification, format_ast};
 
-use crate::{LuaError, decompile};
+use crate::{LuaError, big_stack, decompile};
 
 pub use lower::lower_block;
-
-const VERIFICATION_STACK_SIZE: usize = 64 * 1024 * 1024;
 
 /// Emits formatted Lua source from a compact decompiler IR block.
 ///
@@ -22,37 +21,27 @@ const VERIFICATION_STACK_SIZE: usize = 64 * 1024 * 1024;
 /// Returns [`LuaError`] if the raw or formatted Lua fails to parse, or if
 /// StyLua rejects the emitted source.
 pub fn to_source(block: &decompile::ast::Block) -> Result<String, LuaError> {
-    validate::block(block)?;
-    let lowered = lower_block(block);
-    run_with_large_stack("source emission", move || {
-        let lowered = full_moon::parse("")
-            .map_err(|errors| format!("failed to initialize emitted Lua AST: {errors:#?}"))?
-            .with_nodes(lowered)
-            .update_positions();
-        let formatted = format_ast(lowered, Config::default(), None, OutputVerification::None)
-            .map_err(|error| format!("stylua rejected emitted Lua: {error}"))?
-            .to_string();
-        full_moon::parse(&formatted)
-            .map_err(|errors| format!("formatted stylua output did not parse: {errors:#?}"))?;
-        Ok(formatted)
-    })
+    big_stack::run(|| to_source_here(block))
 }
 
-fn run_with_large_stack<T>(
-    stage: &'static str,
-    f: impl FnOnce() -> Result<T, String> + Send,
-) -> Result<T, LuaError>
-where
-    T: Send,
-{
-    std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .name(format!("nw-lua-{stage}"))
-            .stack_size(VERIFICATION_STACK_SIZE)
-            .spawn_scoped(scope, f)
-            .map_err(|error| LuaError::Emit(format!("failed to spawn {stage} worker: {error}")))?
-            .join()
-            .map_err(|_| LuaError::Emit(format!("{stage} worker panicked")))?
-            .map_err(LuaError::Emit)
-    })
+/// [`to_source`] on the current stack.
+pub(crate) fn to_source_here(block: &decompile::ast::Block) -> Result<String, LuaError> {
+    validate::block(block)?;
+    let lowered = full_moon::parse("")
+        .map_err(|errors| emit_error("failed to initialize emitted Lua AST", &errors))?
+        .with_nodes(lower_block(block))
+        .update_positions();
+    let formatted = format_ast(lowered, Config::default(), None, OutputVerification::None)
+        .map_err(|error| LuaError::Emit(format!("stylua rejected emitted Lua: {error}")))?
+        .to_string();
+    // `goto` is a name in Lua 5.1 and a keyword since.
+    full_moon::parse_fallible(&formatted, LuaVersion::lua51())
+        .into_result()
+        .or_else(|_| full_moon::parse(&formatted))
+        .map_err(|errors| emit_error("formatted stylua output did not parse", &errors))?;
+    Ok(formatted)
+}
+
+fn emit_error(message: &str, errors: &[full_moon::Error]) -> LuaError {
+    LuaError::Emit(format!("{message}: {errors:#?}"))
 }

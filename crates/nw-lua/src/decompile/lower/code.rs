@@ -8,6 +8,8 @@ use crate::{
     chunk::{Constant, Proto},
 };
 
+use super::{IS_VARARG, NEEDS_ARG, flow::writes};
+
 /// Decoded, bounds-checked code of one prototype.
 ///
 /// A `CLOSURE`'s capture pseudo-instructions and a `SETLIST`'s extra count word are
@@ -27,6 +29,8 @@ pub(super) struct Code {
     disabled_after: Vec<Option<usize>>,
     /// Jumps back to each loop header, in code order.
     back_jumps: BTreeMap<usize, Vec<usize>>,
+    /// `SETTABLE`s that write to the table a `NEWTABLE` just made.
+    fills_constructor: Vec<bool>,
 }
 
 impl Code {
@@ -48,10 +52,12 @@ impl Code {
             is_false_test: vec![false; instructions.len()],
             disabled_after: vec![None; instructions.len()],
             back_jumps: BTreeMap::new(),
+            fills_constructor: vec![false; instructions.len()],
             instructions,
         };
         code.mark_data(proto)?;
         code.check(proto)?;
+        code.mark_constructors();
         code.mark_reachable();
         while code.find_disabled_code() {
             code.mark_reachable();
@@ -269,8 +275,63 @@ impl Code {
             {
                 return Err(malformed(pc, "global name is not a string"));
             }
+            self.check_operands(proto, pc)?;
         }
         Ok(())
+    }
+
+    /// Reject operands `luac` never writes.
+    ///
+    /// Source cannot say what they do, so reading past them would change behavior.
+    fn check_operands(&self, proto: &Proto, pc: usize) -> Result<(), LuaError> {
+        let (a, b, c) = (self.a(pc), self.b(pc), self.c(pc));
+        let is_last = pc + 1 == self.len();
+        let is_valid = match self.op(pc) {
+            Op::Eq | Op::Lt | Op::Le => a <= 1,
+            Op::Test | Op::TestSet => c <= 1,
+            Op::LoadNil => a <= b,
+            Op::Concat => b < c,
+            Op::TForLoop => c > 0,
+            Op::VarArg => proto.is_vararg & IS_VARARG != 0 && proto.is_vararg & NEEDS_ARG == 0,
+            Op::TailCall => {
+                let next = pc + 1;
+                c == 0 && self.op(next) == Op::Return && (self.a(next), self.b(next)) == (a, 0)
+            }
+            // The RETURN that `luac` ends every function with.
+            Op::Return if is_last => b == 1,
+            _ => true,
+        };
+        if !is_valid {
+            return Err(malformed(pc, "operands fit no Lua 5.1 source"));
+        }
+        if writes(self, pc).end > usize::from(proto.max_stack) {
+            return Err(malformed(pc, "register is past the end of the stack"));
+        }
+        Ok(())
+    }
+
+    fn mark_constructors(&mut self) {
+        let mut holds_new_table = [false; 256];
+        for pc in 0..self.len() {
+            if self.is_data[pc] {
+                continue;
+            }
+            let op = self.op(pc);
+            if op == Op::SetTable {
+                self.fills_constructor[pc] =
+                    holds_new_table.get(self.a(pc)).copied().unwrap_or(false);
+            }
+            for reg in writes(self, pc) {
+                if let Some(holds) = holds_new_table.get_mut(reg) {
+                    *holds = op == Op::NewTable;
+                }
+            }
+        }
+    }
+
+    /// Return whether the `SETTABLE` at `pc` writes to the table a `NEWTABLE` just made.
+    pub(super) fn fills_constructor(&self, pc: usize) -> bool {
+        self.fills_constructor[pc]
     }
 
     fn mark_reachable(&mut self) {

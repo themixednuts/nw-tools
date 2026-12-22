@@ -11,12 +11,9 @@ use crate::{
     ir::TableSizeHint,
 };
 
-use super::{
-    lower_function,
-    stack::{
-        Local, Machine, Operand, Slot, Step, StoreReads, TableValue, Taken, Truncated, Value,
-        expressions, finish, unsupported,
-    },
+use super::stack::{
+    Local, Machine, Operand, Slot, Step, StoreReads, TableValue, Taken, Truncated, Value,
+    expressions, finish, unsupported,
 };
 
 impl Machine<'_> {
@@ -210,6 +207,10 @@ impl Machine<'_> {
             return unsupported(pc, "method name is not a string");
         };
         let [object] = self.take(pc, [Operand::Reg(b)], Some(a))?;
+        if !is_valid_identifier(&name) && !matches!(object, Expr::Name(_)) {
+            // `object["end"](object)` evaluates the object twice.
+            return unsupported(pc, "method name is not an identifier");
+        }
         let next = self.code.next(pc);
         let value = Value::Method {
             object,
@@ -331,6 +332,11 @@ impl Machine<'_> {
         if self.is_local(a) {
             return unsupported(pc, "list items go to a table that is already a local");
         }
+        let batch = match self.code.c(pc) {
+            // A batch number too large for the instruction follows it.
+            0 => usize::try_from(self.proto.code[pc + 1]).unwrap_or(usize::MAX),
+            batch => batch,
+        };
         let items = self.take_list(pc, a + 1..end)?;
         let next = self.code.next(pc);
         match self.slot_mut(a) {
@@ -339,7 +345,7 @@ impl Machine<'_> {
                 after,
                 ..
             }) => {
-                table.push_items(pc, items)?;
+                table.push_items(pc, batch, items)?;
                 *after = next;
                 Ok(next)
             }
@@ -374,7 +380,7 @@ impl Machine<'_> {
             }
         }
         if !self.is_local(dest) && captures_itself {
-            self.reserve(dest, pc);
+            self.reserve(dest, pc)?;
             self.declare_all(pc)?;
             let debug = self
                 .names
@@ -388,6 +394,7 @@ impl Machine<'_> {
                 Some(debug) => self.names.debug_local(debug),
                 None => self.names.local(dest),
             };
+            self.count_locals(pc, 1)?;
             self.locals.push(Rc::new(Local {
                 name: name.clone(),
                 captured: false.into(),
@@ -407,15 +414,9 @@ impl Machine<'_> {
         self.define(dest, Value::Expr(Expr::Function(body)), writers)
     }
 
+    /// Note what the `CLOSURE` at `pc` captures. Its body is lowered later.
     fn function_body(&mut self, pc: usize) -> Step<FuncBody> {
-        if let Some(body) = self.children.get(&pc) {
-            return Ok(body.clone());
-        }
-        let index = self.code.bx(pc);
-        let Some(child) = self.proto.protos.get(index) else {
-            return unsupported(pc, "closure prototype is missing");
-        };
-        let mut captured = Vec::with_capacity(usize::from(child.nups));
+        let mut captured = Vec::new();
         for capture in self.code.captures(pc) {
             let source = self.code.b(capture);
             captured.push(match self.code.op(capture) {
@@ -433,17 +434,8 @@ impl Machine<'_> {
                 _ => return unsupported(pc, "closure captures are malformed"),
             });
         }
-        let body = lower_function(
-            child,
-            self.table,
-            self.names.child(index),
-            self.names.globals(),
-            &captured,
-        )?;
-        if self.speculation.is_some() {
-            self.children.insert(pc, body.clone());
-        }
-        Ok(body)
+        self.closures.insert(pc, (self.code.bx(pc), captured));
+        Ok(FuncBody::missing(pc))
     }
 
     fn store(&mut self, pc: usize) -> Step<usize> {
@@ -558,16 +550,16 @@ impl Machine<'_> {
             stores.push((next, reads));
             next = self.code.next(next);
             let count = stores.len() + usize::from(first.is_some());
-            if count > 1
-                && let Some(lowest) = self.assignment_base(&stores, first.is_some())
+            if let Some((lowest, kept)) = self.assignment_base(&stores, first.map(|(name, _)| name))
+                && (count > 1 || kept.is_some())
             {
-                best = Some((stores.len(), lowest, next));
+                best = Some((stores.len(), lowest, kept, next));
                 if lowest == base {
                     break;
                 }
             }
         }
-        let Some((count, lowest, next)) = best else {
+        let Some((count, lowest, kept, next)) = best else {
             return Ok(None);
         };
         stores.truncate(count);
@@ -587,7 +579,7 @@ impl Machine<'_> {
         let mut targets = Vec::new();
         let mut values = Vec::new();
         for (store, reads) in stores.iter().rev() {
-            targets.push(self.store_target(*store, reads, &mut taken)?);
+            targets.push(self.store_target(*store, &taken)?);
             values.push(self.store_value(*store, reads, &mut taken)?);
         }
         values.extend(unread);
@@ -595,6 +587,10 @@ impl Machine<'_> {
         if let Some((target, value)) = first {
             targets.push(target.clone());
             values.push(value.clone());
+        }
+        if let Some(kept) = kept {
+            targets.push(kept.clone());
+            values.push(kept);
         }
         self.push_assignment(targets, values);
         Ok(Some(next))
@@ -635,17 +631,55 @@ impl Machine<'_> {
     }
 
     /// The lowest register `stores` read, if they read the top of the stack the way
-    /// one assignment does.
-    fn assignment_base(&self, stores: &[(usize, StoreReads)], has_first: bool) -> Option<usize> {
-        let targets = stores.iter().rev().flat_map(|(_, reads)| &reads.target);
+    /// one assignment does. `first` is the last target when it is stored already.
+    ///
+    /// Also returns a local that the assignment stores to itself, which takes no code.
+    fn assignment_base(
+        &self,
+        stores: &[(usize, StoreReads)],
+        first: Option<&Expr>,
+    ) -> Option<(usize, Option<Expr>)> {
+        let has_first = first.is_some();
         let values = stores
             .iter()
             .rev()
             .filter_map(|(_, reads)| reads.value.as_ref());
-        // `v.f, v = x, y` copies `v` first, for every target that reads it.
-        let (copies, mut registers) = targets
-            .copied()
-            .partition::<Vec<_>, _>(|reg| self.is_local_copy(*reg));
+        let mut copies = Vec::new();
+        let mut registers = Vec::new();
+        let mut kept = None;
+        for (at, (_, reads)) in stores.iter().enumerate().rev() {
+            for reg in &reads.target {
+                let Some(local) = self.copied_local(*reg) else {
+                    registers.push(*reg);
+                    continue;
+                };
+                // `v.f, v = x, y` copies `v` first, for every target that reads it.
+                let is_local = |target: &Expr| match (target, local) {
+                    (Expr::Name(target), Expr::Name(local)) => target.same_binding(local),
+                    _ => false,
+                };
+                let is_assigned = first.is_some_and(is_local)
+                    || stores[..at].iter().any(|(pc, _)| {
+                        self.code.op(*pc) == Op::Move
+                            && self
+                                .read_local(*pc, self.code.a(*pc))
+                                .is_ok_and(|target| is_local(&target))
+                    });
+                if is_assigned || kept.as_ref().is_some_and(is_local) {
+                    copies.push(*reg);
+                } else if self.has_scopes && !has_first && kept.is_none() {
+                    // `v.f, v = x, v` leaves `v` as it is.
+                    kept = Some(local.clone());
+                    copies.push(*reg);
+                } else if self.has_scopes {
+                    return None;
+                }
+                // Any other copy is a local of its own.
+            }
+        }
+        if kept.is_some() && stores.first()?.1.value.is_none() {
+            return None;
+        }
         registers.extend(values);
         let is_ascending = registers.is_sorted_by(|left, right| left < right);
         registers.extend(&copies);
@@ -703,6 +737,7 @@ impl Machine<'_> {
                     .last()
                     .is_some_and(|(pc, _)| self.is_freed(*pc, *lowest))
             })
+            .map(|lowest| (lowest, kept))
     }
 
     /// The number of values on top of the stack that nothing reads, such as `z` in
@@ -731,15 +766,20 @@ impl Machine<'_> {
     }
 
     /// Return whether the pending value in `reg` is a plain copy of a local.
-    fn is_local_copy(&self, reg: usize) -> bool {
-        let is_local = |name: &Name| {
-            self.locals
+    pub(super) fn is_local_copy(&self, reg: usize) -> bool {
+        self.copied_local(reg).is_some()
+    }
+
+    /// The local that the pending value in `reg` is a plain copy of.
+    fn copied_local(&self, reg: usize) -> Option<&Expr> {
+        match &self.slot(reg)?.value {
+            Value::Expr(value @ Expr::Name(name)) => self
+                .locals
                 .iter()
                 .any(|local| local.name.same_binding(name))
-        };
-        self.slot(reg).is_some_and(
-            |slot| matches!(&slot.value, Value::Expr(Expr::Name(name)) if is_local(name)),
-        )
+                .then_some(value),
+            _ => None,
+        }
     }
 
     /// How often the value in `slot` is read, unless a closure captures it.
@@ -775,7 +815,7 @@ impl Machine<'_> {
         whole && !has_first && trailing >= slots.len() - first
     }
 
-    fn store_target(&self, pc: usize, reads: &StoreReads, taken: &mut Taken) -> Step<Expr> {
+    fn store_target(&self, pc: usize, taken: &Taken) -> Step<Expr> {
         let code = &self.code;
         match code.op(pc) {
             Op::SetGlobal => Ok(Expr::Global(self.constant_name(code.bx(pc))?)),
@@ -783,11 +823,10 @@ impl Machine<'_> {
             Op::Move => self.read_local(pc, code.a(pc)),
             _ => {
                 let read = |operand| match operand {
-                    Operand::Reg(reg) if reads.target.contains(&reg) => match taken.get(&reg) {
+                    Operand::Reg(reg) => match taken.get(&reg) {
                         Some(slot) => finish(pc, slot.value.clone()),
-                        None => unsupported(pc, "assignment target is missing"),
+                        None => self.read_local(pc, reg),
                     },
-                    Operand::Reg(reg) => self.read_local(pc, reg),
                     Operand::Constant(constant) => self.constant(constant),
                 };
                 let object = read(Operand::Reg(code.a(pc)))?;

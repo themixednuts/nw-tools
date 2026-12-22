@@ -91,10 +91,6 @@ impl Names {
         &self.params
     }
 
-    pub(super) fn upvalues(&self) -> &[Name] {
-        &self.upvalues
-    }
-
     pub(super) fn upvalue(&self, index: usize) -> Option<&Name> {
         self.upvalues.get(index)
     }
@@ -104,14 +100,6 @@ impl Names {
         self.debug_locals
             .iter()
             .filter(|local| !self.declared.contains(&local.index))
-    }
-
-    pub(super) fn child(&self, index: usize) -> FunctionId {
-        self.function.child(index)
-    }
-
-    pub(super) fn globals(&self) -> &Rc<HashSet<BString>> {
-        &self.globals
     }
 
     /// Return whether `name` also names a global somewhere in the chunk.

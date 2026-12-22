@@ -326,22 +326,9 @@ pub(super) fn ends_statement(code: &Code, pc: usize) -> bool {
         | Op::TForLoop
         | Op::Close => true,
         Op::Call => code.c(pc) == 1,
-        Op::SetTable => !fills_constructor(code, pc),
+        Op::SetTable => !code.fills_constructor(pc),
         _ => false,
     }
-}
-
-/// Return whether the `SETTABLE` at `pc` writes to the table a `NEWTABLE` just made.
-fn fills_constructor(code: &Code, pc: usize) -> bool {
-    let table = code.a(pc);
-    let mut at = pc;
-    while let Some(previous) = code.previous(at) {
-        if writes(code, previous).contains(&table) {
-            return code.op(previous) == Op::NewTable;
-        }
-        at = previous;
-    }
-    false
 }
 
 /// Return whether an expression ending at `pc` can leave its value in `reg`.

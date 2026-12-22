@@ -26,6 +26,7 @@ pub(super) struct Reads {
 #[derive(Debug)]
 pub(super) struct Flow {
     reads: RefCell<HashMap<(usize, usize), Rc<Reads>>>,
+    only_reads: RefCell<HashMap<(usize, usize), Option<usize>>>,
     /// For a read of a register, the pcs that may have written it. `None` is the
     /// value on function entry.
     writers: HashMap<(usize, usize), Vec<Option<usize>>>,
@@ -69,6 +70,7 @@ impl Flow {
     pub(super) fn new(code: &Code, table: &OpcodeTable, registers: usize) -> Self {
         let mut flow = Self {
             reads: RefCell::default(),
+            only_reads: RefCell::default(),
             writers: HashMap::new(),
             open_base: open_bases(code),
             live: vec![RegisterSet::default(); code.len()],
@@ -111,9 +113,31 @@ impl Flow {
         if let Some(reads) = self.reads.borrow().get(&(pc, reg)) {
             return Rc::clone(reads);
         }
-        let reads = Rc::new(self.scan(code, table, pc, reg));
+        let reads = Rc::new(self.scan(code, table, pc, reg, usize::MAX));
         self.reads.borrow_mut().insert((pc, reg), Rc::clone(&reads));
         reads
+    }
+
+    /// The one instruction that reads the value `reg` holds just before `pc` runs, unless
+    /// there are more or a closure captures it.
+    pub(super) fn only_read(
+        &self,
+        code: &Code,
+        table: &OpcodeTable,
+        pc: usize,
+        reg: usize,
+    ) -> Option<usize> {
+        if let Some(read) = self.only_reads.borrow().get(&(pc, reg)) {
+            return *read;
+        }
+        // A second read settles it, which keeps this fast in a long constructor.
+        let reads = self.scan(code, table, pc, reg, 2);
+        let read = match reads.pcs.as_slice() {
+            [read] if !reads.captured => Some(*read),
+            _ => None,
+        };
+        self.only_reads.borrow_mut().insert((pc, reg), read);
+        read
     }
 
     /// Return whether a read of the value written inside `defs` can also see a value
@@ -188,11 +212,22 @@ impl Flow {
         }
     }
 
-    fn scan(&self, code: &Code, table: &OpcodeTable, from: usize, reg: usize) -> Reads {
+    /// Find reads of `reg` from `from` on, stopping once there are `enough`.
+    fn scan(
+        &self,
+        code: &Code,
+        table: &OpcodeTable,
+        from: usize,
+        reg: usize,
+        enough: usize,
+    ) -> Reads {
         let mut reads = Reads::default();
         let mut seen = HashSet::new();
         let mut pending = vec![from];
         while let Some(pc) = pending.pop() {
+            if reads.pcs.len() >= enough {
+                break;
+            }
             if pc >= code.len() || !seen.insert(pc) {
                 continue;
             }

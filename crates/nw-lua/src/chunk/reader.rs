@@ -53,6 +53,12 @@ impl<'a> ByteReader<'a> {
         self.pos
     }
 
+    /// How many bytes are left to read.
+    #[must_use]
+    pub const fn remaining(&self) -> usize {
+        self.bytes.len() - self.pos
+    }
+
     /// Read a single byte.
     ///
     /// # Errors

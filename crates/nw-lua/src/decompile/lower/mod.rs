@@ -25,9 +25,13 @@ use std::{
 
 use bstr::BString;
 
-use crate::{LuaError, bytecode::OpcodeTable, chunk::Proto};
+use crate::{
+    LuaError,
+    bytecode::{OpcodeTable, SemanticOp as Op},
+    chunk::Proto,
+};
 
-use super::ast::{Block, FuncBody, FunctionId, Name};
+use super::ast::{Block, Expr, FuncBody, FunctionId, IMPLICIT_ARG, Name, Stmt, block_shape};
 
 mod code;
 mod control;
@@ -54,27 +58,92 @@ pub(super) use short_circuit::negate;
 const HAS_ARG_TABLE: u8 = 1;
 /// `is_vararg` bit of a function declared with `...`.
 const IS_VARARG: u8 = 2;
+/// `is_vararg` bit of a function that fills `arg`, which one using `...` does not.
+const NEEDS_ARG: u8 = 4;
+
+/// How deep blocks and expressions can nest, all functions around them included.
+///
+/// Every pass over the tree recurses, on the stack [`crate::big_stack`] gives it.
+pub(super) const MAX_DEPTH: usize = 4_000;
+
+/// What every function of a chunk shares.
+struct Chunk<'a> {
+    table: &'a OpcodeTable,
+    globals: Rc<HashSet<BString>>,
+}
 
 /// Lower the main function of a chunk.
 pub(super) fn lower_chunk(proto: &Proto, table: &OpcodeTable) -> Result<Block, LuaError> {
-    let globals = Rc::new(names::global_names(proto, table));
-    let main = lower_function(proto, table, FunctionId::root(), &globals, &[])?;
+    let chunk = Chunk {
+        table,
+        globals: Rc::new(names::global_names(proto, table)),
+    };
+    let main = lower_function(&chunk, proto, FunctionId::root(), &[], 0)?;
     Ok(main.body)
 }
 
-/// Lower one function. `captured` names its upvalues in the enclosing function.
+/// Lower one function and the functions inside it.
+///
+/// `captured` names its upvalues in the enclosing function, and `depth` is where in the
+/// tree it goes.
 fn lower_function(
+    chunk: &Chunk<'_>,
     proto: &Proto,
-    table: &OpcodeTable,
     function: FunctionId,
-    globals: &Rc<HashSet<BString>>,
     captured: &[Name],
+    depth: usize,
 ) -> Result<FuncBody, LuaError> {
+    let Lowered { mut body, closures } = lower_code(chunk, proto, &function, captured)?;
+    // Only now is it settled how this function reads, so each one inside it is lowered
+    // once.
+    let (own_depth, missing) = block_shape(&mut body.body);
+    if depth + own_depth > MAX_DEPTH {
+        return Err(too_deep());
+    }
+    for (child, child_depth) in missing {
+        let closure = child.closure.and_then(|pc| closures.get(&pc));
+        let Some((index, captured)) = closure else {
+            return Err(LuaError::Unsupported(
+                "closure was never lowered".to_string(),
+            ));
+        };
+        *child = lower_function(
+            chunk,
+            &proto.protos[*index],
+            function.child(*index),
+            captured,
+            depth + child_depth,
+        )?;
+    }
+    Ok(body)
+}
+
+fn too_deep() -> LuaError {
+    LuaError::Unsupported(format!("code nests more than {MAX_DEPTH} levels deep"))
+}
+
+/// A function whose inner functions are not lowered yet.
+struct Lowered {
+    body: FuncBody,
+    closures: Closures,
+}
+
+/// The prototype and the captured names of the `CLOSURE` at each pc.
+type Closures = HashMap<usize, (usize, Vec<Name>)>;
+
+/// Lower the instructions of one function.
+fn lower_code(
+    chunk: &Chunk<'_>,
+    proto: &Proto,
+    function: &FunctionId,
+    captured: &[Name],
+) -> Result<Lowered, LuaError> {
+    let table = chunk.table;
     let code = Rc::new(Code::new(proto, table)?);
     let registers = usize::from(proto.max_stack).max(usize::from(proto.num_params));
     let flow = Rc::new(Flow::new(&code, table, registers));
     let attempt = |has_scopes, hints: &Hints| {
-        let names = Names::new(proto, function.clone(), Rc::clone(globals), captured);
+        let names = Names::new(proto, function.clone(), Rc::clone(&chunk.globals), captured);
         let is_declared = |pc, reg| {
             has_scopes
                 && names
@@ -90,6 +159,7 @@ fn lower_function(
             names,
             has_scopes,
             locals: Vec::new(),
+            declared: 0,
             pending: Vec::new(),
             statements: Vec::new(),
             depth: 0,
@@ -102,7 +172,7 @@ fn lower_function(
             settled: 0,
             dropped_from: usize::MAX,
             discarded: None,
-            children: HashMap::new(),
+            closures: HashMap::new(),
             order: 0,
             newest_declared: 0,
         };
@@ -137,10 +207,10 @@ fn lower_function(
 }
 
 impl Machine<'_> {
-    fn function(mut self) -> Step<FuncBody> {
+    fn function(mut self) -> Step<Lowered> {
         let mut params = self.names.params().to_vec();
         if self.proto.is_vararg & HAS_ARG_TABLE != 0 {
-            params.push(Name::new("arg"));
+            params.push(Name::new(IMPLICIT_ARG));
         }
         self.locals.extend(params.into_iter().map(|name| {
             Rc::new(Local {
@@ -151,6 +221,7 @@ impl Machine<'_> {
                 scope_end: None,
             })
         }));
+        self.declared = self.locals.len();
         if !self.has_scopes {
             // `local x` at the start of a function compiles to nothing.
             let registers = usize::from(self.proto.max_stack);
@@ -163,10 +234,30 @@ impl Machine<'_> {
         }
         // Every function ends with a RETURN its source does not have.
         self.run(0..self.code.len() - 1)?;
-        Ok(FuncBody::new(
-            self.names.params().to_vec(),
-            self.proto.is_vararg & IS_VARARG != 0,
-            Block::new(self.statements),
-        ))
+        // `local x = 1, ...` takes no value from `...`, yet makes `arg` nil.
+        let arg = usize::from(self.proto.num_params);
+        let reads_lost_varargs = self.proto.is_vararg & (HAS_ARG_TABLE | NEEDS_ARG)
+            == HAS_ARG_TABLE
+            && self.flow.is_live(0, arg)
+            && !(0..self.code.len()).any(|pc| {
+                self.code.is_reachable(pc) && self.code.op(pc) == Op::VarArg && self.code.b(pc) != 1
+            });
+        let mut statements = self.statements;
+        if reads_lost_varargs {
+            let varargs = Stmt::Local {
+                names: vec![self.names.local(arg + 1)],
+                attribs: Vec::new(),
+                values: vec![Expr::VarArg],
+            };
+            statements.insert(0, Stmt::Do(Block::new(vec![varargs])));
+        }
+        Ok(Lowered {
+            body: FuncBody::new(
+                self.names.params().to_vec(),
+                self.proto.is_vararg & IS_VARARG != 0,
+                Block::new(statements),
+            ),
+            closures: self.closures,
+        })
     }
 }

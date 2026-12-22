@@ -8,12 +8,14 @@ use crate::{
 };
 
 use super::{
+    MAX_DEPTH,
     flow::writes,
     hints::Hint,
     instructions::binary,
     regions::{after_jump, ends_statement, jump_target},
     short_circuit::{Exit, Operand as Condition, negate, reduce, truth},
     stack::{Local, Machine, Operand, Slot, Step, Stop, Value, retry, unsupported},
+    too_deep,
     values::and_nil_or,
 };
 
@@ -52,9 +54,14 @@ impl Machine<'_> {
         exits: &[usize],
         lower: impl FnOnce(&mut Self) -> Step<()>,
     ) -> Step<Block> {
+        if self.depth == MAX_DEPTH {
+            return Err(too_deep().into());
+        }
         let outer_locals = self.locals.clone();
+        let outer_declared = self.declared;
         let outer_statements = std::mem::take(&mut self.statements);
         let outer_dropped_from = std::mem::replace(&mut self.dropped_from, usize::MAX);
+        self.declared += locals.len();
         self.locals.extend(locals);
         self.depth += 1;
         lower(self)?;
@@ -68,6 +75,7 @@ impl Machine<'_> {
         }
         self.dropped_from = outer_dropped_from.min(self.dropped_from);
         self.locals = outer_locals;
+        self.declared = outer_declared;
         Ok(self.take_block(outer_statements))
     }
 
@@ -305,6 +313,7 @@ impl Machine<'_> {
             return Ok(());
         };
         while self.top() <= last {
+            self.expect_unwritten(at, self.top())?;
             self.push(Value::Unset, at);
         }
         self.declare_all(at)

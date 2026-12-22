@@ -230,7 +230,7 @@ fn normalized_module_stem(stem: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::decompile::ast::FunctionId;
+    use crate::decompile::ast::{FuncBody, FunctionId};
 
     fn bound(name: &str, binding: &BindingId) -> Name {
         Name::synthetic(name).with_binding(binding.clone())
@@ -285,6 +285,34 @@ mod tests {
             panic!("expected stored table binding")
         };
         assert_eq!(value.as_bytes(), b"properties");
+    }
+
+    #[test]
+    fn consumer_field_name_avoids_the_implicit_arg_of_an_inner_function() {
+        let function = FunctionId::root();
+        let options = bound("l0", &BindingId::synthetic(&function, 0));
+        let table = bound("l1", &BindingId::synthetic(&function, 1));
+        let reader = FuncBody::new(
+            Vec::new(),
+            true,
+            Block::new(vec![Stmt::Return(vec![field(
+                Expr::Name(table.clone()),
+                "Width",
+            )])]),
+        );
+        let block = Block::new(vec![
+            table_local(options.clone()),
+            table_local(table.clone()),
+            Stmt::Assign {
+                targets: vec![field(Expr::Name(options), "arg")],
+                values: vec![Expr::Name(table)],
+            },
+            Stmt::Return(vec![Expr::Function(reader)]),
+        ]);
+
+        let rewrite = ConsumerFieldTableName.rewrite_block(block, &CleanContext::new(None));
+
+        assert!(!rewrite.changed);
     }
 
     #[test]
