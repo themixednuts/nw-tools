@@ -119,9 +119,12 @@ fn or_fallback_call_keeps_its_table_argument() {
 }
 
 #[test]
-fn select_nested_in_a_select_arm_fails_instead_of_dropping_code() {
-    let error = decompile(SELECT_IN_SELECT_ARM).expect_err("nested select is not supported");
-    assert!(error.to_string().contains("jumps past"), "{error}");
+fn select_nested_in_a_select_arm_keeps_its_code() {
+    let source = decompile(SELECT_IN_SELECT_ARM).expect("decompile succeeds");
+    assert!(
+        source.contains("(l0 or 1) <= l1 and load_page(l2[l0 or 1]) or nil"),
+        "{source}"
+    );
 }
 
 #[test]

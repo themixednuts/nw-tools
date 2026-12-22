@@ -2,7 +2,7 @@ use full_moon::ast::{Expression, FunctionCall, Prefix, Stmt as MoonStmt, Suffix,
 
 use crate::decompile::{
     ast::{self, BinOp, Expr, Name, Stmt, TableField, UnOp},
-    naming::is_valid_identifier,
+    identifier::is_valid_identifier,
 };
 
 use super::builder;
@@ -124,7 +124,15 @@ fn lower_expr(expr: &Expr, context: ExprContext) -> Expression {
         Expr::True => builder::bool_expr(true),
         Expr::False => builder::bool_expr(false),
         Expr::VarArg => builder::vararg_expr(),
+        // A minus sign is an operator in source: `-2 ^ x` is not `(-2) ^ x`.
+        Expr::Number(value) if value.is_sign_negative() => {
+            negative(builder::number_expr(-value), context)
+        }
         Expr::Number(value) => builder::number_expr(*value),
+        Expr::Integer(value) if *value < 0 => negative(
+            builder::number_expr_text(value.unsigned_abs().to_string()),
+            context,
+        ),
         Expr::Integer(value) => builder::integer_expr(*value),
         Expr::Str(bytes) => builder::string_expr(bytes),
         Expr::Name(name) => builder::name_expr(builder::identifier(name)),
@@ -284,6 +292,11 @@ fn lower_prefix(expr: &Expr) -> (Prefix, Vec<Suffix>) {
             Vec::new(),
         ),
     }
+}
+
+fn negative(magnitude: Expression, context: ExprContext) -> Expression {
+    let expression = builder::unary_expr(builder::unop(UnOp::Neg), magnitude);
+    paren_for_context(expression, ExprShape::Unary(UnOp::Neg), context)
 }
 
 fn paren_for_context(expression: Expression, shape: ExprShape, context: ExprContext) -> Expression {

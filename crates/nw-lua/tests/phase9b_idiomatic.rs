@@ -406,8 +406,7 @@ fn run_without_debug_locals(name: &str, source: &str) -> Option<String> {
     let mut chunk = nw_lua::parse_chunk(&bytecode).expect("parse bytecode");
     clear_debug_names(&mut chunk.root);
     let table = nw_lua::bytecode::OpcodeTable::builtin(chunk.header.version);
-    let ssa = nw_lua::ir::build_ssa(&chunk.root, &table);
-    let block = nw_lua::decompile::decompile_proto(&chunk.root, &ssa, &table)
+    let block = nw_lua::decompile::decompile_proto(&chunk.root, &table)
         .expect("decompile with synthetic names");
     let decompiled = nw_lua::to_source(&block).expect("emit decompiled source");
 

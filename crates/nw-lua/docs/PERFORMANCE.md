@@ -6,6 +6,11 @@ same Lua 5.1 chunks. It distinguishes single-file latency from multi-file
 throughput and keeps output validity beside speed; emitting invalid pseudo-Lua
 faster is not a useful decompiler result.
 
+The measurements below predate the decompiler that lowers bytecode directly
+([ticket 013](wayfinder/tickets/013-invert-codegen.md)). On 349 game scripts, one process each and
+four at a time, the new one took 4.1 to 4.4 s and the old one 4.3 to 5.2 s. Source emission still
+dominates.
+
 ## Compared builds
 
 - Machine: Windows, AMD Ryzen 9 5900X (12 cores / 24 logical processors).

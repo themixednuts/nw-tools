@@ -163,7 +163,10 @@ print(accumulate(2, 3))
         return;
     };
 
-    assert!(decompiled.contains("function(a0, a1)"), "{decompiled}");
+    assert!(
+        decompiled.contains("local function l0(a0, a1)"),
+        "{decompiled}"
+    );
     assert!(decompiled.contains("local l2 = a0 + a1"), "{decompiled}");
     assert!(!decompiled.contains("arg1"), "{decompiled}");
     assert!(!decompiled.contains("local v"), "{decompiled}");

@@ -8,7 +8,7 @@ use crate::decompile::{
         BindingId, BindingUsage, Block, Expr, FunctionName, Name, Stmt,
         binding_spelling_available_in_block, binding_usages_in_block, rename_binding_in_block,
     },
-    naming::is_valid_identifier,
+    identifier::is_valid_identifier,
 };
 
 use super::engine::{CleanContext, Rewrite, Rule};

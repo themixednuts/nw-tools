@@ -3,8 +3,8 @@
 ## Destination
 
 `nw-lua` reconstructs behaviorally faithful, idiomatic New World Lua through a
-typed compiler pipeline: versioned bytecode semantics, SSA and reusable
-analyses, structured reconstruction, a compact Lua AST, and source emission.
+typed compiler pipeline: versioned bytecode semantics, lowering that undoes
+`luac`'s code generation, a compact Lua AST, and source emission.
 Output-shape improvements come from recovered compiler facts rather than text
 patches or isolated pattern exceptions.
 
@@ -66,6 +66,11 @@ patches or isolated pattern exceptions.
 - [Reduce source-emission memory](tickets/012-emission-memory.md) — measure live
   bytes per compiler stage, eliminate token-position rebuilding at its owning
   abstraction, and add workload-aware memory budgeting only from measured cost.
+
+- [Undo `luac`'s code generation](tickets/013-invert-codegen.md) — lowering
+  replays bytecode over a register stack. It replaces the reconstruction plan
+  (005) and the control-dependence components (006), and SSA (003, 004) now only
+  serves `--mode ssa`.
 
 ## Frontier
 

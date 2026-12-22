@@ -1,9 +1,10 @@
 # nw-lua — Lua bytecode disassembler & decompiler
 
-A version-aware Lua bytecode (`.luac`) disassembler and SSA-based decompiler,
-derived algorithmically from
+A version-aware Lua bytecode (`.luac`) disassembler and decompiler. The chunk
+reader, opcode tables, disassembler and SSA dump derive from
 [`Coldzer0/LuaDecompiler`](https://github.com/Coldzer0/LuaDecompiler) at commit
-`e75c48a73008187e88cc5a50a2dd06b884247923` (see also any local checkout of that repo). The Free Pascal reference is AGPL-3.0; see the
+`e75c48a73008187e88cc5a50a2dd06b884247923`; the decompiler itself undoes what Lua 5.1's own
+compiler does (§5). The Free Pascal reference is AGPL-3.0; see the
 licensing note below.
 
 **Complete target: Lua 5.1** (New World / Lumberyard-O3DE ScriptContext ships PUC-Rio
@@ -23,9 +24,9 @@ The reference is a faithful, working decompiler but it is **string-oriented**: e
 are cached as `AnsiString` (`TExprMap = array of AnsiString`) and statements are produced
 by `EmitLine('local ' + LHS + ' = ' + Expr)`. There is no structured output.
 
-This port keeps the reference's *algorithms* (chunk format, opcode semantics, SSA
-construction, control-flow reconstruction heuristics) but replaces the string-building
-back end with a real **compiler pipeline**:
+This port keeps the reference's chunk format, opcode semantics and SSA construction. It
+replaces the reference's reconstruction heuristics and its string building with a
+**compiler pipeline**:
 
 ```
 bytes
@@ -34,17 +35,15 @@ bytes
 Chunk { header, root: Proto (tree of nested Protos) }
   │  bytecode::decode        raw u32 → Instruction via OpcodeTable   [LuaOpcodes.pas + LuaDis.pas]
   ▼
-disasm::disassemble  ──►  textual disassembly (--dis)                [LuaDis.pas]
-  │  ir::lift + ir::ssa      CFG → dominators → φ → rename           [LuaSSA.pas / LuaSSAPasses.pas]
-  ▼
-SsaFunction { blocks, nodes, φ }  ──►  ssa dump (--mode ssa)
-  │  analyses + structuring  SSA → ControlComponent set + RegionTree + ReconstructionPlan
-  ▼
-ControlComponent set + RegionTree + ReconstructionPlan { values, bindings, node schedule }
-  │  lower                   planned ownership → **Lua AST** (NOT strings)
+Instruction ──► disasm::disassemble   textual disassembly (--mode dis)  [LuaDis.pas]
+  │        └──► ir::lift + ir::ssa    SSA dump (--mode ssa)             [LuaSSA.pas / LuaSSAPasses.pas]
+  │  decompile::lower        replay over a register stack → **Lua AST** (NOT strings)
   ▼
 ast::Block  (structured Stmt/Expr tree)
-  │  codegen                 AST → Lua source (pretty-printer)       [replaces EmitNode string concat]
+  │  decompile::idiomatic    AST → AST cleanup (skipped by --no-idiomatic)
+  ▼
+ast::Block
+  │  emit                    AST → full_moon → StyLua → reparse gate
   ▼
 String  (--mode dec)
 ```
@@ -56,9 +55,8 @@ String  (--mode dec)
    builder adapter — never by string concatenation. The completed AST is passed directly to
    `stylua` after token positions are materialized, avoiding a redundant stringify/reparse
    boundary. Every formatted result is still re-parsed by `full_moon` as a validity gate. Decision + evidence:
-   `docs/AST_DECISION.md`. The heavy tree manipulation (inlining, De Morgan, control-flow
-   structuring) happens on the **SSA / region** layer; the Lua AST is only the final
-   materialization target, built once, fully-formed.
+   `docs/AST_DECISION.md`. Structure comes from `decompile::lower`; the `full_moon` tree is
+   only the final materialization target, built once, fully-formed.
 2. **Use crates instead of hand-rolling classic algorithms** — see §4.
 3. **Idiomatic Rust**: owned trees (`Vec<Proto>` not raw pointers), `enum` with data for
    sum types (SSA ops, AST nodes), `Result<_, LuaError>` (thiserror) not sentinels,
@@ -73,12 +71,8 @@ String  (--mode dec)
    (a few hundred lines); **hard cap ~1000 lines** — split before you hit it, don't sit at it.
    When a unit outgrows a clean single responsibility, split it into a directory module of
    focused submodules.
-   The reference's large files MUST become multi-file modules, e.g.: `LuaSSA.pas` (2757) →
-   `ir/{cfg,dom,ssa,lift,passes,dump}.rs`; `LuaDecompCF.inc` (4246) →
-   `decompile/control_flow/{mod,regions,conditionals,loops,switch}.rs`; `LuaDecompBoolean.inc`
-   (2255) and `LuaDecompMulti.inc` (2545) likewise become directories. One file, one job.
 7. **Compiler architecture, not a god-object.** The pipeline is discrete passes with explicit,
-   typed inputs/outputs (`bytes → Chunk → [Instruction] → SsaFunction → RegionTree →
+   typed inputs/outputs (`bytes → Chunk → [Instruction] → ast::Block →
    full_moon::Block → String`). Do **not** port the reference's ~2000-line `TDecompiler` god
    class: each pass is its own module with a narrow API; prefer free functions + small focused
    pass structs over one mega-struct threaded with mutable state. Data flows one direction —
@@ -86,13 +80,13 @@ String  (--mode dec)
 8. **One source of truth; compute once; earn every pass.** Encode each rule / semantic / policy
    exactly once and have all consumers query it. Op properties (is-branch / terminator / call,
    defines-dest, RK operand slots, field widths, version quirks) live in ONE op-info /
-   `OpcodeTable` layer read by disasm, CFG, lift, and SSA — never scatter `op == JMP || op ==
+   `OpcodeTable` layer read by disasm, lowering, and SSA — never scatter `op == JMP || op ==
    FORLOOP …` matches across modules, never sprinkle `if version == V51` checks. Analyses (CFG
    edges, dominators, dominance frontiers, use-counts, def-sites, liveness) are computed **once**
    into typed, indexed results that later passes look up in O(1) — not re-derived by re-walking
    the IR. Extra passes are welcome when each is a *distinct transformation*; they are a **smell**
    when they exist to recompute a fact that should have been stored, or to patch emitted text
-   after the fact. Prefer a **fast, few-pass** design: fix the IR / region facts at the source, do
+   after the fact. Prefer a **fast, few-pass** design: fix the facts at the source, do
    not band-aid downstream. (Multi-pass by design = good; multi-pass to paper over weak data
    modeling = reject.)
 
@@ -103,7 +97,7 @@ String  (--mode dec)
 ```
 crates/nw-lua/
   Cargo.toml
-  ARCHITECTURE.md            ← this file (the spec every phase builds against)
+  ARCHITECTURE.md            ← this file (design and rules)
   src/
     lib.rs                   public API: parse / disassemble / decompile / build_ssa
     error.rs                 LuaError (thiserror)
@@ -132,30 +126,30 @@ crates/nw-lua/
       passes.rs              typed pass pipeline, schedules, reports, analysis cache
       passes/simplify.rs     conservative SSA cleanup transforms [LuaSSAPasses.pas]
       dump.rs                DumpSSA equivalent (--mode ssa)
-    decompile/               [LuaDecomp*.inc] — SSA → decompiler IR (never strings)
-      mod.rs                 Decompiler driver, DecompOptions, per-proto
-      ast/                   compact decompiler IR (the working tree passes build + rewrite).
+    decompile/               bytecode → decompiler IR (never strings)
+      mod.rs                 driver, DecompOptions
+      identifier.rs          which names Lua accepts
+      ast/                   compact decompiler IR (the working tree passes build + rewrite)
         mod.rs               re-exports; Block, Name, BinOp, UnOp, TableField, FuncBody
         bindings.rs          one identity-aware usage/collision/rename traversal
         stmt.rs              Stmt
         expr.rs              Expr
-      control_flow/          typed region detection and lowering (linear/if/while/repeat/for)
-        regions/assembly.rs  CFG + control components → RegionTree
-        conditionals.rs      branch polarity, reachability, merge, and PHI facts
-        loops.rs             numeric, generic, and natural loop facts
-      boolean/               one indexed ControlComponent set for conditions and values
-        short_circuit/       typed condition/value plans and guarded composition
-      expr_build/            planned SSA value → ast::Expr lowering
-      reconstruction.rs      immutable value, declaration, constructor, and node ownership plan
-      reconstruction/regions.rs  region projections used by reconstruction planning
-      stmt_build/            monotonic RegionTree + ReconstructionPlan → ast::Stmt lowering
-      multi/                 [LuaDecompMulti.inc] multi-value and constructor recovery
-        plan.rs              typed omitted/standalone/owner/member node-emission schedule
-        assign.rs            planned tuple declaration, swap, and call-result transfer lowering
-        table_constructor.rs one reusable nested constructor plan from SSA + NEWTABLE hints
-        table_list.rs        constructor fields and SETLIST multi-result semantics
-      closure.rs             [LuaDecompClosure.inc] nested funcs / upvalues
-      naming.rs              [LuaDecompNaming.inc] local/arg/global naming heuristics
+      lower/                 bytecode → ast::Block, one function at a time (§5)
+        mod.rs               entry points, retry loop
+        code.rs              decoded instructions, resolved jumps, disabled code
+        flow.rs              which reads each register value reaches
+        regions.rs           code ranges of `and`/`or`/comparison values
+        stack.rs             registers as locals or pending temporaries
+        instructions.rs      expressions, calls, constructors, stores
+        control.rs           blocks, `if`, `break`, conditions
+        loops.rs             `while`, `repeat`, `for`
+        values.rs            `and`/`or`/comparisons whose value is kept
+        short_circuit.rs     conditions with jumps → `and`/`or`/`not`
+        names.rs             parameter, local and upvalue names
+        hints.rs             what a failed attempt showed, for the next one
+      idiomatic/             semantics-preserving AST cleanup
+        engine.rs            generic bottom-up rewriter, fixpoint driver
+        structure.rs, sugar.rs, naming_style.rs   rules
     emit/                    the ONLY module that produces Lua text / touches full_moon
       mod.rs                 public: to_source(&decompile::ast::Block) -> Result<String>
       builder.rs             full_moon node builders (token trivia/spacing owned here)
@@ -166,10 +160,8 @@ crates/nw-lua/
   tests/                     integration tests + fixtures
 ```
 
-Reference-file → module mapping is authoritative for algorithm recovery: read
-the mapped `.pas`/`.inc` file in the fixed Coldzer0 clone, then express its facts
-through the Rust boundaries above rather than porting its string-oriented object
-shape.
+The bracketed names are the Coldzer0 files a module derives from. `decompile/` has none:
+its reference is `lparser.c` and `lcode.c` from Lua 5.1.5.
 
 ---
 
@@ -270,7 +262,7 @@ pub enum Expr { Nil, True, False, VarArg, Number(f64), Integer(i64), Str(BString
 
 ---
 
-## 4. Dependencies (research current versions in Phase 0; prefer workspace deps)
+## 4. Dependencies (prefer workspace deps)
 
 | Purpose                              | Crate            | Notes |
 |--------------------------------------|------------------|-------|
@@ -284,126 +276,52 @@ pub enum Expr { Nil, True, False, VarArg, Number(f64), Integer(i64), Str(BString
 | Runtime-equivalence validation (dev) | `mlua`/PUC lua   | later: run original vs decompiled and diff output |
 
 Add new crates to `[workspace.dependencies]` in the root `Cargo.toml` and reference them
-with `workspace = true`. Confirm the crate exists and pick the latest stable version
-(`cargo add` / crates.io) during Phase 0 research.
+with `workspace = true`.
 
 ---
 
-## 5. Phase plan (each phase = one `codex exec` run, reviewed before the next)
+## 5. How lowering works
 
-Vertical, tracer-bullet slices. Each phase must `cargo build -p nw-lua`,
-`cargo clippy -p nw-lua` clean, and `cargo test -p nw-lua` green before it is considered done.
+`luac` compiles in one pass and never optimizes across statements, so each source construct
+leaves one of a few instruction shapes. `decompile::lower` replays a function's instructions
+over a stack of registers and undoes those shapes in order:
 
-- **P0 — Scaffold + 5.1 chunk parsing.** Crate skeleton, workspace wiring, `LuaVersion`,
-  `LuaError`, `ByteReader`, header + proto parsing for 5.1. Milestone: parse
-  `tests/*.luac` + a freshly compiled `fib.luac`; a `parse` API/test dumps the proto tree.
-- **P1 — Opcodes + instruction decode + disassembler (5.1).** `SemanticOp`, 5.1
-  `OpcodeTable`, `Instruction` decode, `--dis`. Validate against reference `--dis`.
-- **P2 — SSA (5.1).** CFG, dominators (petgraph), dominance frontiers, φ placement,
-  rename, semantic-op lifting, `--mode ssa`.
-- **P3 — `emit` adapter (full_moon + stylua).** Region/SSA → `full_moon::ast::Block` builder
-  adapter (owns trivia/spacing + precedence parens) → `to_string()` → `stylua_lib::format_code`
-  → `full_moon` reparse gate. Round-trip test on hand-built blocks. See `docs/AST_DECISION.md`.
-- **P4 — Decompile: expressions + linear statements.** `expr.rs` + straight-line
-  `EmitNode`-equivalent producing `ast::Stmt`. Milestone: decompile branch-free protos.
-- **P5 — Control-flow reconstruction** (`control_flow.rs`, `region.rs`): if/elseif/else,
-  while, repeat, numeric/generic for, break.
-- **P6 — Boolean / short-circuit** (`boolean.rs`): and/or, De Morgan, comparison chains.
-- **P7 — Multi-assign / multi-return** (`multi.rs`).
-- **P8 — Closures / upvalues** (`closure.rs`), recursive proto decompile.
-- **P9 — Naming heuristics** (`naming.rs`). Debug identifiers are authoritative.
-  Anonymous bindings use deterministic role prefixes (`aN` parameter, `lN` local,
-  `uN` upvalue), while receiver proof may rename a synthetic first parameter to
-  `self`. Physical register reuse is not binding identity: initializer ownership
-  follows the SSA value entering the debug-local lifetime, so a call initializer
-  emits `local x = f(...)` instead of naming the pre-call function temporary `x`.
-- **P9b — Idiomatic clean-code emitter.** A **semantics-preserving** AST→AST cleanup applied by the
-  driver *before* `emit`. Built as ONE clean abstraction, **not a bloated rulebook**:
-  - a single generic **bottom-up AST rewriter** (fold/visitor over `Block`/`Stmt`/`Expr`) that
-    applies a list of small, orthogonal rewrite rules **to fixpoint**;
-  - each rule is a tiny pure matcher for one local shape (≈ a few lines); adding a cleanup = adding
-    one rule, never touching the engine. No giant match, no per-pattern special-casing.
+- **Locals and temporaries.** Active locals fill the bottom of the register stack. Every value
+  above them is a temporary, which one later instruction consumes. A value read twice, written
+  again, or captured is a local. Debug info, when a chunk has it, names the locals and their
+  scopes; if it contradicts the code, the function is lowered again without it.
+- **Values with jumps.** `a and b`, `x or y` and `p < q` kept as a value compile to a run of tests
+  that ends at one register write. `regions` finds these runs; `short_circuit` turns the jumps
+  back into operators.
+- **Statements with jumps.** A test that skips forward opens an `if`, a backward jump closes a
+  loop, and a jump to a loop's exit is a `break`. Blocks nest, so lowering recurses on ranges.
+- **Code that never runs.** `if false`, and statements after `return`, `break` or an endless
+  loop, still compile. They come back as disabled code instead of being dropped.
+- **Ambiguous shapes.** A few sequences have more than one reading. Lowering takes the usual one.
+  If the function then fits no source, the failure names the choice behind it as a `Hint`, and
+  the function is lowered again with that choice reversed. A hint that repeats ends the search.
 
-  Rules, all semantics-preserving, in two groups:
-  - **structure / clean code:** early-return guard clauses (invert a wrapping `if` so the body
-    de-nests), drop `else` after a branch that returns/`break`s, flatten nesting, remove redundant
-    `do…end`, `else`+`if` → `elseif` chains, drop empty/dead branches.
-  - **idiom / style:** function-declaration sugar (`M.f = function…` → `function M.f(…)`,
-    `local f = function…` → `local function f(…)`), method sugar (`function M.f(self,…)` →
-    `function M:f(…)` when the first param is `self`), module-pattern (`local M = {} … return M`),
-    idiomatic **synthetic-name** styling.
+Bytecode that no source compiles to is `LuaError::Unsupported`. Lowering never drops or guesses
+code to get past it.
 
-  Driven by `docs/IDIOMATIC_STYLE.md` (StyLua / luacheck / LuaLS / EmmyLua + **New World's own Lua
-  style**, verdict: PascalCase tables/methods, lowerCamel locals, UPPER_SNAKE constants). Every
-  rule is validated by runtime-equivalence (behavior must not change); P9b **never renames
-  recovered debug identifiers** (fidelity). Lives in `decompile/idiomatic/` — `engine.rs` (the
-  generic rewriter + fixpoint driver) plus small rule modules; keep each rule tiny.
-  Rules: casing uses the **`heck`** crate (`ToUpperCamelCase`=PascalCase, `ToLowerCamelCase`,
-  `ToShoutySnakeCase`=UPPER_SNAKE) — never hand-rolled. All renames are **binding-aware** (rewrite a
-  binding's chosen name + every use, never text replacement) and apply to **synthetic names only**.
-  Aggressiveness = **conservative** (keep opaque `lN` unless a stronger role is provable); **do** rename a
-  recognized synthetic module table to PascalCase from the chunk source/file stem when reliable.
-- **P9c — Corpus hardening** (done): real NW corpus 80%→99%, 0 crashes; residual ~1% are honest `Err`.
-- **P10 — CLI + validation harness** parity with the reference; wire options; fixtures.
-- **P10b — Hardening round 2 → 100% corpus.** Fix the residual ~1%: cyclic/irreducible-CFG region
-  structuring (the goto-like cases), mixed multi-result targets, open-ended `SETLIST`. Derive a
-  **general** structuring algorithm from the **Lua 5.1.5 compiler/VM source** (`lparser.c` /
-  `lcode.c` / `lvm.c` / `lopcodes.h`) — how `luac` actually emits break/loop/short-circuit control
-  flow — plus reference `LuaDecompCF.inc`. **Do NOT tune to NW-specific patterns**; the decompiler
-  must stay general for any Lua 5.1 bytecode. The NW corpus is **validation only** (diverse test
-  bytecode), never a heuristic source. **Validate**: self-contained runtime-equivalence
-  reproductions of each *generic* control-flow pattern + real files decompile→reparse→
-  **recompile→decompile idempotent** (fixpoint proxy, since NW files can't run standalone).
-  **Bar recalibrated (owner decision):** the goal is **100% recompile-cleanly** (luac accepts the
-  decompiled output) + **comprehensive runtime-equivalence** on generic constructs — NOT
-  instruction-identity (equivalent source compiles differently; that's an unachievable/meaningless
-  bar for a decompiler). The core (`--no-idiomatic`) structural opcode comparison is a **soft
-  bug-finder** (report the match rate; fix genuine control-flow bugs it surfaces; ignore benign
-  compilation diffs). **High-priority correctness fix:** expression inlining / local-lifetime —
-  the decompiler over-materializes (one `local` per SSA temp → 200-local overflow that won't
-  recompile, plus drift + ugly temps); inline single-use, **evaluation-order-safe** values so the
-  local count ≈ the original. Hard gate: 100% decompile-OK, 0 crashes, **100% recompile-clean**.
-- **P10c — Lua 5.1.5 spec-completeness audit.** Verify full 5.1.5 coverage (all 38 opcodes, constant
-  types + number formats, chunk-format edge cases, arg modes, language constructs, string escapes)
-  vs the 5.1.5 manual + `lundump.c`/`lopcodes.h`/`lvm.c`. Report in `docs/LUA51_COVERAGE.md`; finish
-  any gaps cleanly before P11.
-- **P11+ — Extend one complete target at a time**: for each later release, land
-  its chunk format, opcode table, semantics, source AST/emitter support, runtime
-  tests, and corpus gate before adding its `LuaTarget` variant.
+The idiomatic pass then applies small, orthogonal rewrite rules bottom-up to fixpoint. Each rule
+preserves behavior, renames only synthetic names, and is binding-aware.
+`docs/IDIOMATIC_STYLE.md` lists the rules and their preconditions.
 
-New World specifics to keep in mind: NW bytecode is standard PUC 5.1 `lundump`, but may
-use a **custom/shuffled opcode table** — the `--opcode-table` loader (P1/P10) is important
-for NW. Validate early against `tests/shopcommon.luac` and `examples/*.decompiled.lua`.
+A later Lua release is one complete target: its chunk format, opcode table, semantics, source
+syntax, runtime tests and corpus gate land together before it gets a `LuaTarget` variant.
+
+New World chunks are standard PUC 5.1 `lundump`. The game prefixes some entries with its script
+asset header, which `nw-tools` strips. `--opcode-table` covers builds with shuffled opcodes.
 
 ---
 
 ## 6. Validation
 
-- Unit tests per module (decode, dominators, φ placement, codegen precedence).
-- Golden disassembly vs. reference `--dis` on shared fixtures.
-- Runtime-equivalence (later): compile a `.lua` fixture with `luac5.1`, decompile, recompile
-  / re-run, compare output — mirrors the reference `run_decompiler_validation.py`.
-- `full_moon` re-parse of every `--dec` output as a syntactic gate.
-
-## 7. Hard constraints for implementers (codex)
-
-- **Never** run `git checkout`, `git restore`, `git reset`, or any command that discards
-  working-tree changes. Do not `git commit` unless explicitly asked.
-- Touch only `crates/nw-lua/` and the root `Cargo.toml` `[workspace.dependencies]` table.
-  Do not modify other crates.
-- Stay within the current phase's scope. Leave clearly-marked `todo!()` /
-  `// PHASE N:` stubs for later phases so the crate keeps compiling.
-- Read the mapped reference file(s) in the local `LuaDecompiler` checkout before porting a module,
-  and the matching PUC Lua source (`<lua-5.1.5>\src\lundump.c`, `lopcodes.h`,
-  `lvm.c`) when opcode/format semantics are unclear.
-- **No monolithic files / god-objects** (see §1 rules 6–7). Strive for small, focused files;
-  **hard cap ~1000 lines** (split before hitting it). When a ported reference file would blow
-  past a clean single responsibility, split it into a directory module of focused submodules
-  *up front*, not as an afterthought. Each pass is its own module
-  with a narrow, typed API. Reviews will reject oversized files and mega-structs.
-- **DRY rules, compute-once analyses, few-pass** (see §1 rule 8). One source of truth per
-  rule/semantic/policy — no duplicated `op == …` / `version == …` logic across modules. Compute
-  each analysis once into a typed, indexed result and look it up; do not re-walk the IR to
-  re-derive it. Do not add a pass to compensate for missing data or to patch output text — fix the
-  IR/region. Reviews will reject duplicated rule logic and recompute-by-rewalk.
-```
+- Unit tests per module (decode, dominators, φ placement, emitter precedence).
+- Runtime equivalence: `tests/support` compiles a Lua case with `luac`, decompiles it, and compares
+  what the original and the result print. It needs `NW_LUA_EXE` and `NW_LUAC_EXE`.
+- Exact output: `tests/round_trip.rs` decompiles `fixtures/round_trip/*.luac` and compares the
+  source text. Its fixtures are the shapes that are easy to misread. Add one with every
+  lowering fix.
+- `full_moon` re-parse of every `--mode dec` output as a syntactic gate.

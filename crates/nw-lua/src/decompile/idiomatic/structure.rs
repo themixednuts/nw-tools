@@ -1,4 +1,7 @@
-use crate::decompile::ast::{BinOp, Block, Expr, Stmt, UnOp};
+use crate::decompile::{
+    ast::{BinOp, Block, Expr, Stmt, UnOp},
+    lower::negate,
+};
 
 use super::engine::{CleanContext, Rewrite, Rule};
 
@@ -36,43 +39,31 @@ impl Rule for ElseIfChain {
 pub struct DropElseAfterExit;
 
 impl Rule for DropElseAfterExit {
-    fn rewrite_block(&self, block: Block, _ctx: &CleanContext) -> Rewrite<Block> {
-        let original_len = block.0.len();
-        let mut out = Vec::with_capacity(original_len);
+    fn rewrite_block(&self, block: Block, ctx: &CleanContext) -> Rewrite<Block> {
+        let last = block.0.len().saturating_sub(1);
+        let mut out = Vec::with_capacity(block.0.len());
         let mut changed = false;
         for (index, stmt) in block.0.into_iter().enumerate() {
-            let Stmt::If { arms, else_ } = stmt else {
-                out.push(stmt);
-                continue;
+            let can_move = |arms: &[(Expr, Block)], otherwise: &Block| {
+                let is_last = index == last;
+                // Moved locals must stay out of sight of what follows, which includes
+                // the condition of a `repeat`.
+                let hides_locals = is_last && ctx.is_function_body() || !declares_locals(otherwise);
+                matches!(arms, [(_, body)] if block_always_exits(body))
+                    && (is_last || !block_always_exits(otherwise))
+                    && hides_locals
             };
-            let Some(((cond, body), rest)) = arms.split_first() else {
-                out.push(Stmt::If { arms, else_ });
-                continue;
-            };
-            if !rest.is_empty()
-                || !block_always_exits(body)
-                || (else_.as_ref().is_some_and(block_always_exits) && index + 1 < original_len)
-                || (rest.is_empty() && else_.is_none())
-            {
-                out.push(Stmt::If { arms, else_ });
-                continue;
-            }
-
-            out.push(Stmt::If {
-                arms: vec![(cond.clone(), body.clone())],
-                else_: None,
-            });
-            if rest.is_empty() {
-                if let Some(else_block) = else_ {
-                    out.extend(else_block.0);
+            match stmt {
+                Stmt::If {
+                    arms,
+                    else_: Some(otherwise),
+                } if can_move(&arms, &otherwise) => {
+                    out.push(Stmt::If { arms, else_: None });
+                    out.extend(otherwise.0);
+                    changed = true;
                 }
-            } else {
-                out.push(Stmt::If {
-                    arms: rest.to_vec(),
-                    else_,
-                });
+                stmt => out.push(stmt),
             }
-            changed = true;
         }
         if changed {
             Rewrite::changed(Block::new(out))
@@ -86,7 +77,7 @@ pub struct EarlyReturnGuard;
 
 impl Rule for EarlyReturnGuard {
     fn rewrite_block(&self, block: Block, ctx: &CleanContext) -> Rewrite<Block> {
-        if !ctx.allows_guard_return() {
+        if !ctx.is_function_body() {
             return Rewrite::unchanged(block);
         }
         let [Stmt::If { arms, else_: None }] = block.0.as_slice() else {
@@ -102,7 +93,7 @@ impl Rule for EarlyReturnGuard {
         let mut stmts = Vec::with_capacity(body.0.len() + 1);
         stmts.push(Stmt::If {
             arms: vec![(
-                invert_condition(cond.clone()),
+                negate(cond.clone()),
                 Block::new(vec![Stmt::Return(Vec::new())]),
             )],
             else_: None,
@@ -123,12 +114,13 @@ impl Rule for EmptyBranchCleanup {
                 let original_arm_count = arms.len();
                 let else_ = else_.filter(|body| !body.0.is_empty());
                 // An empty arm still gates the arms after it and the else block, so
-                // only the ones with nothing after them can go.
+                // only the ones with nothing after them can go, and only if their
+                // conditions do nothing.
                 let keep = if else_.is_some() {
                     arms.len()
                 } else {
                     arms.iter()
-                        .rposition(|(_, body)| !body.0.is_empty())
+                        .rposition(|(cond, body)| !body.0.is_empty() || !is_inert(cond))
                         .map_or(0, |last| last + 1)
                 };
                 let arms = arms.into_iter().take(keep).collect::<Vec<_>>();
@@ -168,7 +160,7 @@ impl Rule for EmptyBranchCleanup {
         };
         if then_block.0.is_empty() {
             return Rewrite::changed(Stmt::If {
-                arms: vec![(invert_condition(cond.clone()), else_block)],
+                arms: vec![(negate(cond.clone()), else_block)],
                 else_: None,
             });
         }
@@ -206,6 +198,31 @@ impl Rule for RedundantDo {
     }
 }
 
+/// Return whether evaluating `expr` cannot call anything or fail.
+fn is_inert(expr: &Expr) -> bool {
+    match expr {
+        Expr::Nil
+        | Expr::True
+        | Expr::False
+        | Expr::Number(_)
+        | Expr::Integer(_)
+        | Expr::Str(_)
+        | Expr::Name(_)
+        | Expr::Function(_) => true,
+        Expr::Paren(inner)
+        | Expr::Unary {
+            op: UnOp::Not,
+            operand: inner,
+        } => is_inert(inner),
+        Expr::Binary {
+            op: BinOp::And | BinOp::Or,
+            lhs,
+            rhs,
+        } => is_inert(lhs) && is_inert(rhs),
+        _ => false,
+    }
+}
+
 fn block_always_exits(block: &Block) -> bool {
     let Some(last) = block.0.last() else {
         return false;
@@ -222,58 +239,13 @@ fn block_always_exits(block: &Block) -> bool {
     }
 }
 
-fn invert_condition(expr: Expr) -> Expr {
-    match expr {
-        Expr::True => Expr::False,
-        Expr::False => Expr::True,
-        Expr::Unary {
-            op: UnOp::Not,
-            operand,
-        } => *operand,
-        Expr::Binary {
-            op: BinOp::And,
-            lhs,
-            rhs,
-        } => Expr::Binary {
-            op: BinOp::Or,
-            lhs: Box::new(invert_condition(*lhs)),
-            rhs: Box::new(invert_condition(*rhs)),
-        },
-        Expr::Binary {
-            op: BinOp::Or,
-            lhs,
-            rhs,
-        } => Expr::Binary {
-            op: BinOp::And,
-            lhs: Box::new(invert_condition(*lhs)),
-            rhs: Box::new(invert_condition(*rhs)),
-        },
-        Expr::Binary { op, lhs, rhs } => {
-            if let Some(op) = invert_binop(op) {
-                Expr::Binary { op, lhs, rhs }
-            } else {
-                Expr::Unary {
-                    op: UnOp::Not,
-                    operand: Box::new(Expr::Binary { op, lhs, rhs }),
-                }
-            }
-        }
-        expr => Expr::Unary {
-            op: UnOp::Not,
-            operand: Box::new(expr),
-        },
-    }
-}
-
-fn invert_binop(op: BinOp) -> Option<BinOp> {
-    Some(match op {
-        BinOp::Eq => BinOp::Ne,
-        BinOp::Ne => BinOp::Eq,
-        BinOp::Lt => BinOp::Ge,
-        BinOp::Le => BinOp::Gt,
-        BinOp::Gt => BinOp::Le,
-        BinOp::Ge => BinOp::Lt,
-        _ => return None,
+/// Return whether `block` itself declares a local, outside any nested block.
+fn declares_locals(block: &Block) -> bool {
+    block.0.iter().any(|stmt| {
+        matches!(
+            stmt,
+            Stmt::Local { .. } | Stmt::Function { local: true, .. }
+        )
     })
 }
 

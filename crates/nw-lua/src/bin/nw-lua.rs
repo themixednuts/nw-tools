@@ -106,7 +106,8 @@ struct Cli {
         help = "read and render inputs without writing output files"
     )]
     dry_run: bool,
-    #[arg(value_name = "FILE", allow_hyphen_values = true, num_args = 1..)]
+    /// Lua binary chunks to read, or `-` for stdin.
+    #[arg(value_name = "FILE", required = true)]
     inputs: Vec<PathBuf>,
 }
 
