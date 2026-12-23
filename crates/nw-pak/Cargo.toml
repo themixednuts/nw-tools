@@ -12,7 +12,7 @@ workspace = true
 
 [features]
 default = ["oodle"]
-oodle = []
+oodle = ["dep:nw-oodle"]
 
 [dependencies]
 flate2.workspace = true
@@ -24,3 +24,6 @@ rayon.workspace = true
 thiserror.workspace = true
 time.workspace = true
 zip.workspace = true
+
+[build-dependencies]
+nw-oodle = { workspace = true, optional = true }

@@ -875,13 +875,8 @@ fn default_language() -> LanguageCode {
 }
 
 /// On-disk location for the cached key→file index.
-fn key_index_cache_path() -> Option<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .or_else(|| std::env::var_os("XDG_CACHE_HOME"))
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
-        .unwrap_or_else(std::env::temp_dir);
-    Some(base.join("nw-tools").join("loc-key-index.bin"))
+fn key_index_cache_path() -> PathBuf {
+    nw_filesystem::cache_dir().join("loc-key-index.bin")
 }
 
 fn read_cached_key_index(path: &Path, version: u64) -> Option<KeyFileIndex> {
@@ -904,9 +899,7 @@ fn load_or_build_key_index(workspace: Arc<DatasheetWorkspace>) {
         return; // file mode: no index, the fallback covers it
     }
     let version = workspace.pak_fingerprint();
-    let Some(path) = key_index_cache_path() else {
-        return;
-    };
+    let path = key_index_cache_path();
     if let Some(index) = read_cached_key_index(&path, version) {
         workspace.set_key_index(index);
         return;

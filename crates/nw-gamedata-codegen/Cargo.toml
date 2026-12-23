@@ -23,6 +23,7 @@ heck.workspace = true
 nw-asset = { workspace = true, features = ["oodle"] }
 nw-datasheet.workspace = true
 nw-gamedata-manager-specs = { path = "../nw-gamedata-manager-specs" }
+nw-oodle.workspace = true
 nw-pak = { workspace = true, features = ["oodle"] }
 nw-serialize-codegen.workspace = true
 oxc_ast = "0.135"

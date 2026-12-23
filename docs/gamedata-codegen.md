@@ -79,8 +79,9 @@ catalog, table manifest, source index, or generated physical table module.
 Every generated package has the same conceptual layers:
 
 1. `AssetLoader` opens the New World `assets` directory, mounts PAKs, reads the
-   asset catalog, and supports every cataloged asset. Oodle support is bundled
-   as a package runtime dependency, not exposed as a GameData-specific helper.
+   asset catalog, and supports every cataloged asset. It reads Oodle entries with
+   a library that `nw-oodle` downloads from Epic Games: Go and TypeScript packages
+   carry the DLL, and Rust packages link it. Do not commit or share the DLL.
 2. `Managers` is a lazy, concurrency-safe registry. Opening it loads only the
    private datasheet catalog. Each concise accessor loads that manager's tables
    and products, constructs its dependency subgraph, and caches either the

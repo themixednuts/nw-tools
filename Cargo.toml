@@ -111,6 +111,7 @@ nv-cloth-assets = { version = "0.1.0", path = "crates/nv-cloth-assets" }
 nw-jobs = { version = "0.1.0", path = "crates/nw-jobs" }
 nw-localization = { version = "0.1.0", path = "crates/nw-localization" }
 nw-objectstream = { version = "0.1.0", path = "crates/nw-objectstream", default-features = false }
+nw-oodle = { version = "0.1.0", path = "crates/nw-oodle" }
 nw-pak = { version = "0.1.0", path = "crates/nw-pak", default-features = false }
 nw-resources = { version = "0.1.0", path = "crates/nw-resources" }
 nw-reflected-types = { version = "0.1.0", path = "crates/nw-reflected-types" }

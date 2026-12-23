@@ -86,8 +86,8 @@ pub enum DecompressError {
     #[error("zip compression {0:?} is not supported by nw-pak")]
     UnsupportedMethod(Compression),
 
-    #[error("oodle decompression failed (entry size {expected_size} bytes)")]
-    Oodle { expected_size: usize },
+    #[error(transparent)]
+    Oodle(#[from] crate::oodle::Error),
 
     #[error("azcs inner-decompression failed: {0}")]
     Azcs(#[from] AzcsError),
@@ -158,9 +158,7 @@ pub fn decompress_zip_entry_into<R: Read>(
             )?);
             io::copy(entry, &mut compressed)?;
             out.resize(expected_size, 0);
-            let written = OodleCodec::default()
-                .decompress_into(&compressed, out.as_mut_slice())
-                .map_err(|_| DecompressError::Oodle { expected_size })?;
+            let written = OodleCodec::default().decompress_into(&compressed, out.as_mut_slice())?;
             out.truncate(written);
         }
         other @ Compression::Other(_) => {
@@ -235,11 +233,7 @@ pub fn decompress_bytes_raw_into(
         }
         Compression::Oodle => {
             out.resize(expected_uncompressed_size, 0);
-            let written = OodleCodec::default()
-                .decompress_into(compressed, out.as_mut_slice())
-                .map_err(|_| DecompressError::Oodle {
-                    expected_size: expected_uncompressed_size,
-                })?;
+            let written = OodleCodec::default().decompress_into(compressed, out.as_mut_slice())?;
             out.truncate(written);
         }
         other @ Compression::Other(_) => {

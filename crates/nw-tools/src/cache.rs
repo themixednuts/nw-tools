@@ -453,12 +453,7 @@ fn read_blob_str<R: std::io::Read>(reader: &mut R) -> Option<String> {
 /// Default cache file location, under the OS cache/data directory.
 #[must_use]
 pub fn default_path() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from))
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("nw-tools").join("catalog.sqlite")
+    nw_filesystem::cache_dir().join("catalog.sqlite")
 }
 
 /// Fingerprint a file by its length and modification time — enough to detect a

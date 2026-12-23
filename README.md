@@ -8,6 +8,10 @@ New World asset inspection and pak tooling.
 cargo install --git https://github.com/themixednuts/nw-tools --locked nw-tools
 ```
 
+The build downloads the [Oodle](https://www.unrealengine.com/eula) library, which New World's
+paks need, from Epic Games, and keeps it for later builds. It needs `curl`. To build without a
+network, set `OODLE_LIB_DIR` to a directory that holds the library.
+
 ## Usage
 
 ```powershell

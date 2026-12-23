@@ -56,6 +56,17 @@ pub fn safe_join(root: &Path, child: &str) -> Result<PathBuf, SafeJoinError> {
     Ok(out)
 }
 
+/// The folder nw-tools keeps its per-user files in.
+#[must_use]
+pub fn cache_dir() -> PathBuf {
+    let variable = |name| std::env::var_os(name).map(PathBuf::from);
+    variable("LOCALAPPDATA")
+        .or_else(|| variable("XDG_CACHE_HOME"))
+        .or_else(|| variable("HOME").map(|home| home.join(".cache")))
+        .unwrap_or_else(std::env::temp_dir)
+        .join("nw-tools")
+}
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum SafeJoinError {
     #[error("absolute paths are not accepted")]

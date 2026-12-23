@@ -3943,6 +3943,7 @@ dependencies = [
  "nw-asset",
  "nw-datasheet",
  "nw-gamedata-manager-specs",
+ "nw-oodle",
  "nw-pak",
  "nw-serialize-codegen",
  "oxc_allocator",
@@ -4059,6 +4060,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nw-oodle"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "nw-filesystem",
+ "sha1",
+ "tempfile",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "nw-pak"
 version = "0.1.0"
 dependencies = [
@@ -4067,6 +4079,7 @@ dependencies = [
  "memmap2",
  "nw-filesystem",
  "nw-jobs",
+ "nw-oodle",
  "rayon",
  "thiserror 2.0.18",
  "time",

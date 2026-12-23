@@ -41,11 +41,6 @@ impl super::RustSourceEmitter {
                 "Cargo.toml",
                 cargo_manifest_source(options.package_name()),
             ),
-            RustStandaloneProjectFile::new(
-                ".cargo/config.toml",
-                rust_standalone_cargo_config_source()?,
-            ),
-            RustStandaloneProjectFile::new("build.rs", rust_standalone_build_rs_source()?),
             RustStandaloneProjectFile::new("src/lib.rs", standalone_lib_rs_source()?),
         ];
         files.push(RustStandaloneProjectFile::new(
@@ -153,70 +148,6 @@ fn rust_standalone_dependencies() -> String {
         "uuid = \"1.23.3\"",
     ];
     dependencies.join("\n")
-}
-
-fn rust_standalone_cargo_config_source() -> Result<String, RustSourceEmitError> {
-    super::format_rust_source(
-        r#"
-"#,
-    )?;
-    Ok(r#"[env]
-OODLE_LIB_DIR = { value = "bin", relative = true }
-"#
-    .to_owned())
-}
-
-fn rust_standalone_build_rs_source() -> Result<String, RustSourceEmitError> {
-    super::format_rust_source(
-        r#"
-use std::env;
-use std::fs;
-use std::path::{Path, PathBuf};
-
-fn main() {
-    let Some(manifest_dir) = env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from) else {
-        println!("cargo:warning=CARGO_MANIFEST_DIR was not set; skipping Oodle DLL copy");
-        return;
-    };
-    let bin_dir = manifest_dir.join("bin");
-    println!("cargo:rerun-if-changed={}", bin_dir.display());
-    println!("cargo:rustc-link-search={}", bin_dir.display());
-    copy_runtime_dlls(&bin_dir);
-}
-
-fn copy_runtime_dlls(bin_dir: &Path) {
-    let Some(profile_dir) = profile_dir() else {
-        return;
-    };
-    for name in ["oo2core_win64.dll"] {
-        let source = bin_dir.join(name);
-        if !source.is_file() {
-            continue;
-        }
-        copy_runtime_dll(&source, &profile_dir.join(name));
-        let deps_dir = profile_dir.join("deps");
-        if deps_dir.is_dir() {
-            copy_runtime_dll(&source, &deps_dir.join(name));
-        }
-    }
-}
-
-fn copy_runtime_dll(source: &Path, target: &Path) {
-    if let Err(error) = fs::copy(source, target) {
-        println!(
-            "cargo:warning=failed to copy {} to {}: {error}",
-            source.display(),
-            target.display()
-        );
-    }
-}
-
-fn profile_dir() -> Option<PathBuf> {
-    let out_dir = PathBuf::from(env::var_os("OUT_DIR")?);
-    out_dir.ancestors().nth(3).map(Path::to_path_buf)
-}
-"#,
-    )
 }
 
 fn asset_facade_source() -> Result<String, RustSourceEmitError> {
@@ -450,23 +381,12 @@ mod tests {
         assert!(!cargo.contains("nw-items"));
         assert!(!cargo.contains("quick-xml"));
         assert!(!cargo.contains("ron ="));
-        let cargo_config = project
-            .files()
-            .iter()
-            .find(|file| file.path() == ".cargo/config.toml")
-            .expect("cargo config")
-            .source();
-        assert!(cargo_config.contains("OODLE_LIB_DIR = { value = \"bin\", relative = true }"));
-        let build_rs = project
-            .files()
-            .iter()
-            .find(|file| file.path() == "build.rs")
-            .expect("build.rs")
-            .source();
-        assert!(build_rs.contains("manifest_dir.join(\"bin\")"));
-        assert!(build_rs.contains("env::var_os(\"CARGO_MANIFEST_DIR\").map(PathBuf::from)"));
-        assert!(build_rs.contains("cargo:warning=failed to copy"));
-        assert!(!build_rs.contains("let _ = fs::copy"));
+        assert!(
+            project
+                .files()
+                .iter()
+                .all(|file| ![".cargo/config.toml", "build.rs"].contains(&file.path()))
+        );
         assert!(
             project
                 .files()

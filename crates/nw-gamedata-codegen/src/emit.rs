@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+use anyhow::Context as _;
+
 use crate::compiler::GameDataCompileUnit;
 use crate::target::GameDataTargetLanguage;
 
@@ -61,6 +63,16 @@ impl GameDataCodegenFile {
             path: path.into(),
             contents: GameDataCodegenFileContents::Text(contents.into()),
         }
+    }
+
+    /// The library a package loads to read Oodle-compressed files.
+    pub(crate) fn oodle_dll() -> anyhow::Result<Self> {
+        let library = nw_oodle::Library::WINDOWS_DLL;
+        let contents = std::fs::read(library.fetch().context("get the Oodle library")?)?;
+        Ok(Self::binary(
+            PathBuf::from("bin").join(library.file_name),
+            contents,
+        ))
     }
 
     #[must_use]

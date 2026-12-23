@@ -1,5 +1,5 @@
 use crate::compiler::GameDataCompileUnit;
-use crate::emit::{GameDataCodegenOutput, GameDataEmitter};
+use crate::emit::{GameDataCodegenFile, GameDataCodegenOutput, GameDataEmitter};
 use crate::target::GameDataTargetLanguage;
 use thiserror::Error;
 use treesitter_types_go::FromNode;
@@ -34,7 +34,7 @@ impl GameDataEmitter for GoSourceEmitter {
             .emit_standalone_project_with_options(&project::GoStandaloneProjectOptions::default())?
             .into_codegen_files();
         files.extend(managers::emit_dynamic_manager_files(unit)?);
-        files.extend(crate::oodle_bundle::oodle_dynamic_runtime_files()?);
+        files.push(GameDataCodegenFile::oodle_dll()?);
         Ok(GameDataCodegenOutput::new(self.target_language(), files))
     }
 }
@@ -302,12 +302,8 @@ mod tests {
             output
                 .files()
                 .iter()
-                .any(|file| file.path() == Path::new("bin/oo2core_9_win64.dll"))
+                .any(|file| file.path() == Path::new("bin/oo2core.dll"))
         );
-        assert!(output.files().iter().all(|file| {
-            file.path() != Path::new("bin/oo2core_win64.lib")
-                && file.path() != Path::new("bin/oo2core_win64.dll")
-        }));
         assert!(!managers.contains("type DatasheetCellKind string"));
         assert!(managers.contains("type tableSchema struct"));
         assert!(managers.contains("type columnSchema struct"));

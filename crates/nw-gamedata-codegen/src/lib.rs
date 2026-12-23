@@ -11,7 +11,6 @@ pub mod manager;
 mod manager_records;
 mod naming;
 pub mod native;
-mod oodle_bundle;
 pub mod plan;
 pub mod project;
 pub mod rust;

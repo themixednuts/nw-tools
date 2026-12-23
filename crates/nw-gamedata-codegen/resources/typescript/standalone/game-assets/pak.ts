@@ -22,7 +22,7 @@ const ZIP64_U32_SENTINEL = 0xffffffff;
 const ZIP64_EXTRA_FIELD_ID = 0x0001;
 const AZCS_ZLIB = 0x73887d3a;
 const AZCS_ZSTD = 0x72fd505e;
-const OODLE_DLL_NAMES = ["oo2core_9_win64.dll", "oo2core_8_win64.dll"] as const;
+const OODLE_DLL_NAMES = ["oo2core.dll", "oo2core_9_win64.dll", "oo2core_8_win64.dll"] as const;
 
 const UTF8_DECODER = new TextDecoder();
 const dynamicImport = (specifier: string): Promise<unknown> => import(specifier);
