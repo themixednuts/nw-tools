@@ -1,5 +1,5 @@
 use crate::compiler::GameDataCompileUnit;
-use crate::emit::{GameDataCodegenOutput, GameDataEmitter};
+use crate::emit::{GameDataCodegenFile, GameDataCodegenOutput, GameDataEmitter};
 use crate::target::GameDataTargetLanguage;
 use thiserror::Error;
 
@@ -32,7 +32,7 @@ impl GameDataEmitter for TypeScriptSourceEmitter {
             )?
             .into_codegen_files();
         files.extend(managers::emit_dynamic_manager_files(unit)?);
-        files.extend(crate::oodle_bundle::oodle_dynamic_runtime_files()?);
+        files.push(GameDataCodegenFile::oodle_dll()?);
         Ok(GameDataCodegenOutput::new(self.target_language(), files))
     }
 }
@@ -218,12 +218,8 @@ mod tests {
             output
                 .files()
                 .iter()
-                .any(|file| file.path() == Path::new("bin/oo2core_9_win64.dll"))
+                .any(|file| file.path() == Path::new("bin/oo2core.dll"))
         );
-        assert!(output.files().iter().all(|file| {
-            file.path() != Path::new("bin/oo2core_win64.lib")
-                && file.path() != Path::new("bin/oo2core_win64.dll")
-        }));
         assert!(managers.contains("TableSchema"));
         assert!(!managers.contains("type ColumnSchema"));
         assert!(managers.contains("export interface Rows<Row> extends Iterable<Row>"));

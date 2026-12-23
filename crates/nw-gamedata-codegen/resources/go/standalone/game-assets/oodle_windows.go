@@ -14,6 +14,7 @@ import (
 )
 
 var oodleDLLNames = []string{
+	"oo2core.dll",
 	"oo2core_9_win64.dll",
 	"oo2core_8_win64.dll",
 }

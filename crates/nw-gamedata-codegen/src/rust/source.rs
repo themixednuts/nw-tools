@@ -34,7 +34,6 @@ impl GameDataEmitter for RustSourceEmitter {
             )?
             .into_codegen_files();
         files.extend(tables::emit_schema_files(unit)?);
-        files.extend(crate::oodle_bundle::oodle_rust_runtime_files()?);
         files.extend(self.emit_manager_files(unit)?);
 
         Ok(GameDataCodegenOutput::new(self.target_language(), files))
@@ -200,17 +199,7 @@ mod tests {
             output
                 .files()
                 .iter()
-                .any(|file| file.path() == Path::new("bin/oo2core_win64.lib"))
+                .all(|file| !file.path().starts_with("bin"))
         );
-        assert!(
-            output
-                .files()
-                .iter()
-                .any(|file| file.path() == Path::new("bin/oo2core_win64.dll"))
-        );
-        assert!(output.files().iter().all(|file| {
-            file.path() != Path::new("bin/oo2core_9_win64.dll")
-                && file.path() != Path::new("bin/oo2core_8_win64.dll")
-        }));
     }
 }
